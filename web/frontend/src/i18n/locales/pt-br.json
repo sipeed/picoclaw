@@ -171,7 +171,7 @@
     "loading": "Carregando credenciais...",
     "providers": {
       "openai": {
-        "description": "Suporta OAuth via navegador, device code e login por token."
+        "description": "Compatível com OAuth pelo navegador, código do dispositivo e login por token."
       },
       "anthropic": {
         "description": "Usa login por token para acesso ao Claude."
@@ -188,7 +188,7 @@
     },
     "actions": {
       "browser": "OAuth via Navegador",
-      "deviceCode": "Device Code",
+      "deviceCode": "Código do dispositivo",
       "stopLoading": "Parar Carregamento",
       "saveToken": "Salvar",
       "logout": "Sair"
@@ -212,7 +212,7 @@
       "loginFailed": "Falha no login",
       "logoutFailed": "Falha ao sair",
       "invalidBrowserResponse": "Resposta de login do navegador inválida",
-      "invalidDeviceResponse": "Resposta de device code inválida",
+      "invalidDeviceResponse": "Resposta inválida no fluxo de código do dispositivo",
       "popupBlocked": "Não foi possível abrir uma nova aba. Permita popups e tente novamente."
     },
     "flow": {
@@ -223,7 +223,7 @@
       "expired": "Sessão de autenticação expirada"
     },
     "device": {
-      "title": "Login por Device do OpenAI",
+      "title": "Login na OpenAI com código do dispositivo",
       "description": "Abra a página de verificação e digite o código abaixo. Esta página será atualizada automaticamente.",
       "code": "Código do Usuário",
       "url": "URL de Verificação",
