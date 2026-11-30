@@ -154,7 +154,7 @@ func newTestChannelWithConstructor(
 	)
 	base.SetRunning(true)
 
-	return &TelegramChannel{
+	ch := &TelegramChannel{
 		BaseChannel: base,
 		bot:         bot,
 		chatIDs:     make(map[string]int64),
@@ -162,6 +162,8 @@ func newTestChannelWithConstructor(
 		tgCfg:       &config.TelegramSettings{},
 		progress:    channels.NewToolFeedbackAnimator(nil),
 	}
+	t.Cleanup(ch.progress.StopAll)
+	return ch
 }
 
 func TestSendMedia_ImageFallbacksToDocumentOnInvalidDimensions(t *testing.T) {
@@ -685,7 +687,7 @@ func TestSend_TopicReplyDoesNotFinalizeDifferentTopicToolFeedback(t *testing.T) 
 	assert.True(t, ok, "tool feedback in the original topic should remain tracked")
 }
 
-func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T) {
+func TestFinalizeTrackedToolFeedbackMessage_KeepsStoppedEntryAvailableForCleanup(t *testing.T) {
 	ch := newTestChannel(t, &stubCaller{
 		callFn: func(context.Context, string, *ta.RequestData) (*ta.Response, error) {
 			t.Fatal("unexpected API call")
@@ -700,7 +702,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"final reply",
 		func(_ context.Context, chatID, messageID, content string) error {
 			_, ok := ch.currentToolFeedbackMessage(chatID)
-			assert.False(t, ok, "tracked tool feedback should be stopped before edit")
+			assert.True(t, ok, "the stopped entry must remain visible to concurrent cleanup")
 			assert.Equal(t, "12345", chatID)
 			assert.Equal(t, "1", messageID)
 			assert.Equal(t, "final reply", content)
@@ -710,6 +712,8 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 
 	assert.True(t, handled)
 	assert.Equal(t, []string{"1"}, msgIDs)
+	_, tracked := ch.currentToolFeedbackMessage("12345")
+	assert.False(t, tracked, "successful final delivery must clear the tracked entry")
 }
 
 func TestSend_ToolFeedbackStaysSingleMessageAfterHTMLExpansion(t *testing.T) {
@@ -800,8 +804,13 @@ func TestSend_HTMLFallback_PerChunk(t *testing.T) {
 }
 
 func TestSend_HTMLFallback_BothFail(t *testing.T) {
+	attempt := 0
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			attempt++
+			if attempt == 1 {
+				return nil, errors.New("Bad Request: can't parse entities")
+			}
 			return nil, errors.New("send failed")
 		},
 	}
@@ -820,8 +829,13 @@ func TestSend_HTMLFallback_BothFail(t *testing.T) {
 func TestSend_LongMessage_HTMLFallback_StopsOnError(t *testing.T) {
 	// With a long message that gets split into 2 chunks, if both HTML and
 	// plain text fail on the first chunk, Send should return early.
+	attempt := 0
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			attempt++
+			if attempt == 1 {
+				return nil, errors.New("Bad Request: can't parse entities")
+			}
 			return nil, errors.New("send failed")
 		},
 	}

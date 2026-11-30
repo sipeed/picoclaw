@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mymmrac/telego"
+	ta "github.com/mymmrac/telego/telegoapi"
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 
@@ -88,25 +89,27 @@ func NewTelegramChannel(
 ) (*TelegramChannel, error) {
 	channelName := bc.Name()
 	var opts []telego.BotOption
+	var apiCaller ta.Caller = ta.DefaultFastHTTPCaller
 
 	if telegramCfg.Proxy != "" {
 		proxyURL, parseErr := url.Parse(telegramCfg.Proxy)
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid proxy URL %q: %w", telegramCfg.Proxy, parseErr)
 		}
-		opts = append(opts, telego.WithHTTPClient(&http.Client{
+		apiCaller = ta.HTTPCaller{Client: &http.Client{
 			Transport: &http.Transport{
 				Proxy: http.ProxyURL(proxyURL),
 			},
-		}))
+		}}
 	} else if os.Getenv("HTTP_PROXY") != "" || os.Getenv("HTTPS_PROXY") != "" {
 		// Use environment proxy if configured
-		opts = append(opts, telego.WithHTTPClient(&http.Client{
+		apiCaller = ta.HTTPCaller{Client: &http.Client{
 			Transport: &http.Transport{
 				Proxy: http.ProxyFromEnvironment,
 			},
-		}))
+		}}
 	}
+	opts = append(opts, telego.WithAPICaller(&floodControlCaller{caller: apiCaller}))
 
 	if baseURL := strings.TrimRight(strings.TrimSpace(telegramCfg.BaseURL), "/"); baseURL != "" {
 		opts = append(opts, telego.WithAPIServer(baseURL))
@@ -382,15 +385,15 @@ func (c *TelegramChannel) sendChunk(
 	}
 
 	pMsg, err := c.bot.SendMessage(ctx, tgMsg)
-	if err != nil {
+	if err != nil && isTelegramParseError(err) {
 		logParseFailed(err, params.useMarkdownV2)
 
 		tgMsg.Text = params.mdFallback
 		tgMsg.ParseMode = ""
 		pMsg, err = c.bot.SendMessage(ctx, tgMsg)
-		if err != nil {
-			return "", fmt.Errorf("telegram send: %w", channels.ErrTemporary)
-		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("telegram send: %w", telegramSendError(err))
 	}
 
 	return strconv.Itoa(pMsg.MessageID), nil
@@ -470,7 +473,7 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 
 		// Only fallback to plain text if the error looks like a parsing failure (Bad Request).
 		// Network errors or timeouts should NOT trigger a retry with different content.
-		if strings.Contains(err.Error(), "Bad Request") {
+		if isTelegramParseError(err) {
 			logParseFailed(err, useMarkdownV2)
 			_, err = c.bot.EditMessageText(ctx, tu.EditMessageText(tu.ID(cid), mid, content))
 		}
@@ -495,7 +498,10 @@ func (c *TelegramChannel) EditMessage(ctx context.Context, chatID string, messag
 		}
 	}
 
-	return err
+	if err != nil {
+		return telegramSendError(err)
+	}
+	return nil
 }
 
 // DeleteMessage implements channels.MessageDeleter.
@@ -526,13 +532,6 @@ func (c *TelegramChannel) currentToolFeedbackMessage(chatID string) (string, boo
 		return "", false
 	}
 	return c.progress.Current(chatID)
-}
-
-func (c *TelegramChannel) takeToolFeedbackMessage(chatID string) (string, string, bool) {
-	if c.progress == nil {
-		return "", "", false
-	}
-	return c.progress.Take(chatID)
 }
 
 func (c *TelegramChannel) RecordToolFeedbackMessage(chatID, messageID, content string) {
@@ -571,12 +570,8 @@ func (c *TelegramChannel) finalizeTrackedToolFeedbackMessage(
 	content string,
 	editFn func(context.Context, string, string, string) error,
 ) ([]string, bool) {
-	msgID, baseContent, ok := c.takeToolFeedbackMessage(chatID)
-	if !ok || editFn == nil {
-		return nil, false
-	}
-	if err := editFn(ctx, chatID, msgID, content); err != nil {
-		c.RecordToolFeedbackMessage(chatID, msgID, baseContent)
+	msgID, handled, err := c.progress.Finalize(ctx, chatID, content, editFn)
+	if !handled || err != nil {
 		return nil, false
 	}
 	return []string{msgID}, true
@@ -659,7 +654,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"count": len(msg.Parts),
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media group: %w", channels.ErrTemporary)
+			return nil, fmt.Errorf("telegram send media group: %w", telegramSendError(err))
 		}
 		if len(groupIDs) > 0 {
 			messageIDs = append(messageIDs, groupIDs...)
@@ -762,7 +757,7 @@ func (c *TelegramChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMe
 				"type":  part.Type,
 				"error": err.Error(),
 			})
-			return nil, fmt.Errorf("telegram send media: %w", channels.ErrTemporary)
+			return nil, fmt.Errorf("telegram send media: %w", telegramSendError(err))
 		}
 	}
 
