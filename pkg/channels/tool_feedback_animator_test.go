@@ -66,11 +66,19 @@ func TestToolFeedbackAnimator_TakeStopsTrackingAndReturnsState(t *testing.T) {
 	}
 }
 
-func TestToolFeedbackAnimator_UpdateStopsTrackingBeforeEdit(t *testing.T) {
+func TestToolFeedbackAnimator_UpdateKeepsStoppedEntryAvailableForCleanup(t *testing.T) {
 	var animator *ToolFeedbackAnimator
 	animator = NewToolFeedbackAnimator(func(_ context.Context, chatID, messageID, content string) error {
-		if _, ok := animator.Current(chatID); ok {
-			t.Fatal("expected tracked tool feedback to be stopped before edit")
+		if _, ok := animator.Current(chatID); !ok {
+			t.Fatal("the stopped entry must remain visible to concurrent cleanup")
+		}
+		animator.mu.Lock()
+		entry := animator.entries[chatID]
+		animator.mu.Unlock()
+		select {
+		case <-entry.done:
+		default:
+			t.Fatal("the animation must stop before editing")
 		}
 		if messageID != "msg-1" {
 			t.Fatalf("messageID = %q, want msg-1", messageID)

@@ -2,12 +2,19 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
-const toolFeedbackAnimationInterval = 3 * time.Second
+const (
+	toolFeedbackAnimationInterval    = 3 * time.Second
+	toolFeedbackAnimationMaxDuration = 5 * time.Minute
+	toolFeedbackEditTimeout          = 5 * time.Second
+)
 
 const initialToolFeedbackAnimationFrame = ""
 
@@ -28,8 +35,20 @@ func MaxToolFeedbackAnimationFrameLength() int {
 type toolFeedbackAnimationState struct {
 	messageID   string
 	baseContent string
-	stop        chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
 	done        chan struct{}
+}
+
+func newToolFeedbackAnimation(messageID, content string) *toolFeedbackAnimationState {
+	ctx, cancel := context.WithTimeout(context.Background(), toolFeedbackAnimationMaxDuration)
+	return &toolFeedbackAnimationState{
+		messageID:   messageID,
+		baseContent: content,
+		ctx:         ctx,
+		cancel:      cancel,
+		done:        make(chan struct{}),
+	}
 }
 
 type ToolFeedbackAnimator struct {
@@ -71,12 +90,7 @@ func (a *ToolFeedbackAnimator) Record(chatID, messageID, content string) {
 		return
 	}
 
-	entry := &toolFeedbackAnimationState{
-		messageID:   messageID,
-		baseContent: content,
-		stop:        make(chan struct{}),
-		done:        make(chan struct{}),
-	}
+	entry := newToolFeedbackAnimation(messageID, content)
 
 	var previous *toolFeedbackAnimationState
 	a.mu.Lock()
@@ -110,26 +124,62 @@ func (a *ToolFeedbackAnimator) Take(chatID string) (string, string, bool) {
 	return entry.messageID, entry.baseContent, true
 }
 
-// Update edits an existing tracked feedback message. If the edit fails, the
-// previous feedback state is restored so callers can retry without orphaning
-// the old progress message.
+// Update pauses an existing animation while editing its message. A failed edit
+// leaves the message tracked but stopped. Cleanup or a newer Record always wins
+// over an in-flight update, so completing an edit cannot resurrect an old turn.
 func (a *ToolFeedbackAnimator) Update(ctx context.Context, chatID, content string) (string, bool, error) {
 	if a == nil || a.editFn == nil {
 		return "", false, nil
 	}
-	msgID, baseContent, ok := a.Take(chatID)
-	if !ok {
+	return a.edit(ctx, chatID, InitialAnimatedToolFeedbackContent(content), a.editFn, false)
+}
+
+// Finalize stops the animation and edits its message into a final response.
+// Failed final edits retain only the stopped message for an explicit retry.
+func (a *ToolFeedbackAnimator) Finalize(
+	ctx context.Context,
+	chatID, content string,
+	editFn func(context.Context, string, string, string) error,
+) (string, bool, error) {
+	return a.edit(ctx, chatID, content, editFn, true)
+}
+
+func (a *ToolFeedbackAnimator) edit(
+	ctx context.Context,
+	chatID, content string,
+	editFn func(context.Context, string, string, string) error,
+	final bool,
+) (string, bool, error) {
+	if a == nil || editFn == nil {
+		return "", false, nil
+	}
+	chatID = strings.TrimSpace(chatID)
+	a.mu.Lock()
+	entry := a.entries[chatID]
+	a.mu.Unlock()
+	if entry == nil {
 		return "", false, nil
 	}
 
-	animatedContent := InitialAnimatedToolFeedbackContent(content)
-	if err := a.editFn(ctx, strings.TrimSpace(chatID), msgID, animatedContent); err != nil {
-		a.Record(chatID, msgID, baseContent)
+	// Keep the stopped entry visible to Clear/StopAll while the edit is in
+	// flight. Removing it here would allow a later failed edit to undo cleanup.
+	stopToolFeedbackAnimation(entry)
+	if err := editFn(ctx, chatID, entry.messageID, content); err != nil {
 		return "", true, err
 	}
 
-	a.Record(chatID, msgID, content)
-	return msgID, true, nil
+	a.mu.Lock()
+	if a.entries[chatID] == entry {
+		if final {
+			delete(a.entries, chatID)
+		} else {
+			next := newToolFeedbackAnimation(entry.messageID, content)
+			a.entries[chatID] = next
+			go a.run(chatID, next)
+		}
+	}
+	a.mu.Unlock()
+	return entry.messageID, true, nil
 }
 
 func (a *ToolFeedbackAnimator) StopAll() {
@@ -162,6 +212,7 @@ func (a *ToolFeedbackAnimator) detach(chatID string) *toolFeedbackAnimationState
 
 func (a *ToolFeedbackAnimator) run(chatID string, entry *toolFeedbackAnimationState) {
 	defer close(entry.done)
+	defer entry.cancel()
 
 	ticker := time.NewTicker(toolFeedbackAnimationInterval)
 	defer ticker.Stop()
@@ -170,17 +221,26 @@ func (a *ToolFeedbackAnimator) run(chatID string, entry *toolFeedbackAnimationSt
 
 	for {
 		select {
-		case <-entry.stop:
+		case <-entry.ctx.Done():
+			if errors.Is(entry.ctx.Err(), context.DeadlineExceeded) {
+				logger.WarnC("channels", "Tool feedback animation reached its maximum duration")
+			}
 			return
 		case <-ticker.C:
-			if a.editFn == nil {
+			if entry.ctx.Err() != nil || a.editFn == nil {
 				continue
 			}
 			frame := toolFeedbackAnimationFrames[frameIdx%len(toolFeedbackAnimationFrames)]
 			content := formatAnimatedToolFeedbackContent(entry.baseContent, frame)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = a.editFn(ctx, chatID, entry.messageID, content)
+			ctx, cancel := context.WithTimeout(entry.ctx, toolFeedbackEditTimeout)
+			err := a.editFn(ctx, chatID, entry.messageID, content)
 			cancel()
+			if err != nil {
+				if entry.ctx.Err() == nil {
+					logger.WarnC("channels", "Tool feedback animation stopped after an edit error")
+				}
+				return
+			}
 			frameIdx++
 		}
 	}
@@ -231,10 +291,6 @@ func stopToolFeedbackAnimation(entry *toolFeedbackAnimationState) {
 	if entry == nil {
 		return
 	}
-	select {
-	case <-entry.stop:
-	default:
-		close(entry.stop)
-	}
+	entry.cancel()
 	<-entry.done
 }
