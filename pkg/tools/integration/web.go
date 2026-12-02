@@ -1011,37 +1011,17 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 	count int,
 	query string,
 ) (string, error) {
-	// Simple regex based extraction for DDG HTML
-	// Strategy: Find all result containers or key anchors directly
-
-	// Try finding the result links directly first, as they are the most critical
-	// Pattern: <a class="result__a" href="...">Title</a>
-	// The previous regex was a bit strict. Let's make it more flexible for attributes order/content
-	matches := reDDGLink.FindAllStringSubmatch(html, count+5)
-
-	if len(matches) == 0 {
+	// Read one extra link to delimit the last requested result's snippet.
+	links := reDDGLink.FindAllStringSubmatchIndex(html, count+1)
+	if len(links) == 0 {
 		return fmt.Sprintf("No results found or extraction failed. Query: %s", query), nil
 	}
 
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Results for: %s (via DuckDuckGo)", query))
-
-	// Pre-compile snippet regex to run inside the loop
-	// We'll search for snippets relative to the link position or just globally if needed
-	// But simple global search for snippets might mismatch order.
-	// Since we only have the raw HTML string, let's just extract snippets globally and assume order matches (risky but simple for regex)
-	// Or better: Let's assume the snippet follows the link in the HTML
-
-	// A better regex approach: iterate through text and find matches in order
-	// But for now, let's grab all snippets too
-	snippetMatches := reDDGSnippet.FindAllStringSubmatch(html, count+5)
-
-	maxItems := min(len(matches), count)
-
-	for i := range maxItems {
-		urlStr := matches[i][1]
-		title := stripTags(matches[i][2])
-		title = strings.TrimSpace(title)
+	lines := []string{fmt.Sprintf("Results for: %s (via DuckDuckGo)", query)}
+	for i := range min(len(links), count) {
+		link := links[i]
+		urlStr := html[link[2]:link[3]]
+		title := strings.TrimSpace(stripTags(html[link[4]:link[5]]))
 
 		// URL decoding if needed
 		if strings.Contains(urlStr, "uddg=") {
@@ -1055,11 +1035,12 @@ func (p *DuckDuckGoSearchProvider) extractResults(
 
 		lines = append(lines, fmt.Sprintf("%d. %s\n   %s", i+1, title, urlStr))
 
-		// Attempt to attach snippet if available and index aligns
-		if i < len(snippetMatches) {
-			snippet := stripTags(snippetMatches[i][1])
-			snippet = strings.TrimSpace(snippet)
-			if snippet != "" {
+		end := len(html)
+		if i+1 < len(links) {
+			end = links[i+1][0]
+		}
+		if match := reDDGSnippet.FindStringSubmatch(html[link[1]:end]); match != nil {
+			if snippet := strings.TrimSpace(stripTags(match[1])); snippet != "" {
 				lines = append(lines, fmt.Sprintf("   %s", snippet))
 			}
 		}
