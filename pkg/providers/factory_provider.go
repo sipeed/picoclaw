@@ -269,7 +269,7 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 			extraBody,
 			cfg.CustomHeaders,
 		)
-		provider.SetProviderName(protocol)
+		provider.SetProviderModel(protocol, modelID)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
 
 	case "anthropic":

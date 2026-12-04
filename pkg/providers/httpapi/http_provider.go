@@ -102,3 +102,10 @@ func (p *HTTPProvider) SetProviderName(providerName string) {
 	}
 	p.delegate.SetProviderName(providerName)
 }
+
+// SetProviderModel identifies the configured model for model-specific capabilities.
+func (p *HTTPProvider) SetProviderModel(name, model string) {
+	if p != nil && p.delegate != nil {
+		p.delegate.SetProviderModel(name, model)
+	}
+}

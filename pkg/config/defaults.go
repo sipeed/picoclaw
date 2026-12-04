@@ -264,6 +264,13 @@ func DefaultConfig() *Config {
 				ExtraBody: map[string]any{"reasoning_split": true},
 			},
 
+			{
+				ModelName: "MiniMax-M4",
+				Provider:  "minimax",
+				Model:     "MiniMax-M4",
+				APIBase:   "https://api.minimax.cn/v1",
+			},
+
 			// LongCat - https://longcat.chat/platform
 			{
 				ModelName: "LongCat-Flash-Thinking",

@@ -34,14 +34,15 @@ type (
 )
 
 type Provider struct {
-	apiKey         string
-	apiBase        string
-	providerName   string
-	maxTokensField string // Field name for max tokens (e.g., "max_completion_tokens" for o1/glm models)
-	httpClient     *http.Client
-	extraBody      map[string]any // Additional fields to inject into request body
-	customHeaders  map[string]string
-	userAgent      string
+	apiKey          string
+	apiBase         string
+	providerName    string
+	configuredModel string
+	maxTokensField  string // Field name for max tokens (e.g., "max_completion_tokens" for o1/glm models)
+	httpClient      *http.Client
+	extraBody       map[string]any // Additional fields to inject into request body
+	customHeaders   map[string]string
+	userAgent       string
 }
 
 type Option func(*Provider)
@@ -150,7 +151,7 @@ func (p *Provider) buildRequestBody(
 
 	requestBody := map[string]any{
 		"model":    model,
-		"messages": common.SerializeMessages(p.prepareMessagesForRequest(messages)),
+		"messages": common.SerializeMessages(p.prepareMessagesForRequest(messages, model)),
 	}
 
 	// When fallback uses a different provider (e.g. DeepSeek), that provider must not inject web_search_preview.
@@ -219,11 +220,19 @@ func (p *Provider) buildRequestBody(
 
 func (p *Provider) applyThinkingControl(requestBody map[string]any, model string, options map[string]any) {
 	level, ok := normalizedThinkingLevel(options)
+	if p.isMiniMaxM4(model) {
+		switch level {
+		case "low", "medium", "high", "xhigh", "max":
+			requestBody["reasoning_effort"] = level
+		}
+		// M4 always thinks adaptively and defaults to max effort.
+		return
+	}
 	if !ok {
 		return
 	}
 
-	if p.SupportsThinking() {
+	if p.isDeepSeek() {
 		p.applyDeepSeekThinkingControl(requestBody, level)
 		return
 	}
@@ -268,7 +277,7 @@ func normalizedThinkingLevel(options map[string]any) (string, bool) {
 		return "", false
 	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "off", "low", "medium", "high", "xhigh", "adaptive":
+	case "off", "low", "medium", "high", "xhigh", "max", "adaptive":
 		return strings.ToLower(strings.TrimSpace(raw)), true
 	default:
 		return "", false
@@ -333,19 +342,33 @@ func (p *Provider) applyCustomHeaders(req *http.Request) {
 }
 
 func (p *Provider) SetProviderName(providerName string) {
-	p.providerName = strings.ToLower(strings.TrimSpace(providerName))
+	p.SetProviderModel(providerName, "")
+}
+
+// SetProviderModel sets the model used when the agent queries provider capabilities.
+func (p *Provider) SetProviderModel(name, model string) {
+	p.providerName = strings.ToLower(strings.TrimSpace(name))
+	p.configuredModel = strings.TrimSpace(model)
 }
 
 func (p *Provider) SupportsThinking() bool {
+	return p.isMiniMaxM4(p.configuredModel) || p.isDeepSeek()
+}
+
+func (p *Provider) isMiniMaxM4(model string) bool {
+	return p.providerName == "minimax" && strings.EqualFold(model, "MiniMax-M4")
+}
+
+func (p *Provider) isDeepSeek() bool {
 	return strings.EqualFold(strings.TrimSpace(p.providerName), "deepseek") || isDeepSeekHost(p.apiBase)
 }
 
-func (p *Provider) prepareMessagesForRequest(messages []Message) []Message {
+func (p *Provider) prepareMessagesForRequest(messages []Message, model string) []Message {
 	if len(messages) == 0 {
 		return nil
 	}
 
-	if p.requiresToolRoundReasoningReplay() {
+	if p.isMiniMaxM4(model) || p.requiresToolRoundReasoningReplay() {
 		return filterReasoningReplayMessages(messages)
 	}
 	return stripReasoningMessages(messages)

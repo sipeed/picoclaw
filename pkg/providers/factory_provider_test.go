@@ -1247,6 +1247,22 @@ func TestBuildModelProviderAliasMap(t *testing.T) {
 	}
 }
 
+func TestMiniMaxM4PresetSupportsThinking(t *testing.T) {
+	model, err := config.DefaultConfig().GetModelConfig("MiniMax-M4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetAPIKey("test-key")
+	provider, id, err := CreateProviderFromConfig(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capable, ok := provider.(ThinkingCapable)
+	if id != "MiniMax-M4" || !ok || !capable.SupportsThinking() {
+		t.Fatalf("M4 preset should provide model-specific thinking control, got %q (%T)", id, provider)
+	}
+}
+
 func TestCreateProviderFromConfig_MinimaxInjectsReasoningSplit(t *testing.T) {
 	var requestBody map[string]any
 

@@ -21,6 +21,7 @@ const (
 	ThinkingMedium   ThinkingLevel = "medium"
 	ThinkingHigh     ThinkingLevel = "high"
 	ThinkingXHigh    ThinkingLevel = "xhigh"
+	ThinkingMax      ThinkingLevel = "max"
 	ThinkingAdaptive ThinkingLevel = "adaptive"
 )
 
@@ -39,6 +40,8 @@ func parseThinkingLevel(level string) ThinkingLevel {
 		return ThinkingHigh
 	case "xhigh":
 		return ThinkingXHigh
+	case "max":
+		return ThinkingMax
 	default:
 		return ThinkingOff
 	}
@@ -46,7 +49,7 @@ func parseThinkingLevel(level string) ThinkingLevel {
 
 func isConfiguredThinkingLevel(level string) bool {
 	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "off", "low", "medium", "high", "xhigh", "adaptive":
+	case "off", "low", "medium", "high", "xhigh", "max", "adaptive":
 		return true
 	default:
 		return false
@@ -60,12 +63,16 @@ type thinkingSettings struct {
 
 func thinkingSettingsFromModelConfig(mc *config.ModelConfig) thinkingSettings {
 	if mc == nil || !isConfiguredThinkingLevel(mc.ThinkingLevel) {
-		return thinkingSettings{}
+		return thinkingSettings{level: ThinkingOff}
 	}
-	return thinkingSettings{
-		level:      parseThinkingLevel(mc.ThinkingLevel),
-		configured: true,
+	level := parseThinkingLevel(mc.ThinkingLevel)
+	if level == ThinkingMax {
+		provider, model := providers.ExtractProtocol(mc)
+		if provider != "minimax" || !strings.EqualFold(model, "MiniMax-M4") {
+			return thinkingSettings{level: ThinkingOff}
+		}
 	}
+	return thinkingSettings{level: level, configured: true}
 }
 
 func activeThinkingSettings(agent *AgentInstance, modelCfg *config.ModelConfig) thinkingSettings {

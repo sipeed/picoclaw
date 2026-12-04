@@ -36,6 +36,8 @@
 
 > **What's New?** PicoClaw now prefers explicit `provider` + native `model` configuration (for example `"provider": "zhipu", "model": "glm-4.7"`). The legacy single-field `provider/model` form remains supported for compatibility when `provider` is omitted.
 
+For direct MiniMax-M4 access, select `MiniMax-M4` with the `minimax` provider. Set `api_base` to `https://api.minimax.cn/v1` for China or `https://api.minimax.io/v1` for international accounts. M4 always uses adaptive thinking. Set the model's `thinking_level` to `low`, `medium`, `high`, `xhigh`, or `max`. Leaving it blank uses MiniMax's default of `max`. M4 supports a 1,000,000-token context window and up to 262,144 output tokens.
+
 For agent dispatch and light-model routing examples, see the [Routing Guide](routing-guide.md).
 
 This design also enables **multi-agent support** with flexible provider selection:
