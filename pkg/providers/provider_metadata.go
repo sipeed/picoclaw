@@ -457,6 +457,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		CreateAllowed:       true,
 		DefaultModelAllowed: true,
 		SupportsFetch:       true,
+		CommonModels:        []string{"MiniMax-M2.5", "MiniMax-M4"},
 		Priority:            42,
 		httpAPI:             true,
 	},

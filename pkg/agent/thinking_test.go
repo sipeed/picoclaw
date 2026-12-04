@@ -1,6 +1,10 @@
 package agent
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/config"
+)
 
 func TestParseThinkingLevel(t *testing.T) {
 	tests := []struct {
@@ -14,6 +18,7 @@ func TestParseThinkingLevel(t *testing.T) {
 		{"medium", "medium", ThinkingMedium},
 		{"high", "high", ThinkingHigh},
 		{"xhigh", "xhigh", ThinkingXHigh},
+		{"max", "max", ThinkingMax},
 		{"adaptive", "adaptive", ThinkingAdaptive},
 		{"unknown", "unknown", ThinkingOff},
 		// Case-insensitive and whitespace-tolerant
@@ -31,5 +36,24 @@ func TestParseThinkingLevel(t *testing.T) {
 				t.Errorf("parseThinkingLevel(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestMaxThinkingLevelIsScopedToMiniMaxM4(t *testing.T) {
+	for _, tt := range []struct {
+		provider string
+		model    string
+		want     bool
+	}{
+		{"minimax", "MiniMax-M4", true},
+		{"", "minimax/MiniMax-M4", true},
+		{"minimax", "MiniMax-M2.5", false},
+		{"anthropic", "claude-sonnet", false},
+	} {
+		cfg := &config.ModelConfig{Provider: tt.provider, Model: tt.model, ThinkingLevel: "max"}
+		got := thinkingSettingsFromModelConfig(cfg)
+		if got.configured != tt.want || (got.level == ThinkingMax) != tt.want {
+			t.Errorf("%s/%s: unexpected settings %+v", tt.provider, tt.model, got)
+		}
 	}
 }

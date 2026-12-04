@@ -341,7 +341,7 @@
       "rpm": "রেট সীমা (RPM)",
       "rpmHint": "প্রতি মিনিটে সর্বাধিক অনুরোধ। 0 = কোনো সীমা নেই।",
       "thinkingLevel": "চিন্তার স্তর",
-      "thinkingLevelHint": "thinking_level বাদ দিতে এবং প্রোভাইডার ডিফল্ট ব্যবহার করতে খালি রাখুন। মান: off, low, medium, high, xhigh, adaptive।",
+      "thinkingLevelHint": "thinking_level বাদ দিতে এবং প্রোভাইডার ডিফল্ট ব্যবহার করতে খালি রাখুন। মান: off, low, medium, high, xhigh, max (MiniMax-M4), adaptive।",
       "providerDefault": "প্রোভাইডার ডিফল্ট",
       "maxTokensField": "ম্যাক্স টোকেন ফিল্ড",
       "maxTokensFieldHint": "ম্যাক্স টোকেনের জন্য অনুরোধ ক্ষেত্রের নাম ওভাররাইড করুন, যেমন max_completion_tokens।",

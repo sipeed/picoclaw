@@ -365,8 +365,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 			agent.Provider = nextProvider
 			agent.Candidates = nextCandidates
 			agent.CandidateProviders = nextCandidateProviders
-			agent.ThinkingLevel = parseThinkingLevel(modelCfg.ThinkingLevel)
-			agent.ThinkingLevelConfigured = isConfiguredThinkingLevel(modelCfg.ThinkingLevel)
+			thinking := thinkingSettingsFromModelConfig(modelCfg)
+			agent.ThinkingLevel = thinking.level
+			agent.ThinkingLevelConfigured = thinking.configured
 
 			closeUnreferencedStatefulProviders(
 				previousProviders,

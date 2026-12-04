@@ -201,6 +201,57 @@ func TestBuildRequestBody_MapsDeepSeekThinkingLevelsByHost(t *testing.T) {
 	}
 }
 
+func TestMiniMaxM4Thinking(t *testing.T) {
+	p := NewProvider("test-key", "https://api.minimax.cn/v1", "")
+	p.SetProviderModel("minimax", "MiniMax-M4")
+	if !p.SupportsThinking() {
+		t.Fatal("configured M4 should accept thinking_level")
+	}
+	for _, level := range []string{"low", "medium", "high", "xhigh", "max", "", "off", "adaptive"} {
+		body := p.buildRequestBody(nil, nil, "MiniMax-M4", map[string]any{"thinking_level": level})
+		if _, ok := body["thinking"]; ok {
+			t.Errorf("level %q sent an explicit thinking switch", level)
+		}
+		effort, ok := body["reasoning_effort"]
+		switch level {
+		case "", "off", "adaptive":
+			if ok {
+				t.Errorf("level %q sent effort %v, want provider default", level, effort)
+			}
+		default:
+			if effort != level {
+				t.Errorf("level %q sent effort %v", level, effort)
+			}
+		}
+	}
+	history := []Message{
+		{Role: "user", Content: "Find the color"},
+		{
+			Role:             "assistant",
+			ReasoningContent: "Look up slot 23.",
+			ToolCalls:        []ToolCall{{ID: "call-23", Name: "lookup_color"}},
+		},
+		{Role: "tool", ToolCallID: "call-23", Content: "cobalt"},
+	}
+	if got := p.prepareMessagesForRequest(
+		history,
+		"MiniMax-M4",
+	); got[1].ReasoningContent != history[1].ReasoningContent {
+		t.Errorf("lost M4 tool call reasoning: %v", got)
+	}
+	p.SetProviderModel("minimax", "MiniMax-M2.5")
+	if p.SupportsThinking() {
+		t.Fatal("older MiniMax models should keep their existing thinking behavior")
+	}
+	body := p.buildRequestBody(history, nil, "MiniMax-M2.5", map[string]any{"thinking_level": "low"})
+	if _, ok := body["reasoning_effort"]; ok {
+		t.Fatal("older MiniMax model received reasoning_effort")
+	}
+	if got := p.prepareMessagesForRequest(history, "MiniMax-M2.5"); got[1].ReasoningContent != "" {
+		t.Fatalf("older MiniMax model received a reasoning replay: %v", got)
+	}
+}
+
 func TestBuildRequestBody_DeepSeekExtraBodyStillOverridesThinkingFields(t *testing.T) {
 	extraBody := map[string]any{
 		"thinking":         map[string]any{"type": "disabled"},

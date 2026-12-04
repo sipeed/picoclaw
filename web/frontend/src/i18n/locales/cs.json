@@ -340,7 +340,7 @@
       "rpm": "Rate Limit (RPM)",
       "rpmHint": "Maximální počet požadavků za minutu. 0 = bez omezení.",
       "thinkingLevel": "Úroveň uvažování",
-      "thinkingLevelHint": "Rozšířený thinking budget: off, low, medium, high, xhigh, adaptive.",
+      "thinkingLevelHint": "Rozšířený thinking budget: off, low, medium, high, xhigh, max (MiniMax-M4), adaptive.",
       "providerDefault": "výchozí poskytovatele",
       "maxTokensField": "Pole Max Tokens",
       "maxTokensFieldHint": "Přepsat název pole požadavku pro max tokens, např. max_completion_tokens.",
