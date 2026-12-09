@@ -1,119 +1,125 @@
-# Android Termux + 9Router + WhatsApp/Telegram Setup Guide
+# Fix `whatsapp_native` (405 Client Outdated) & Android Termux + 9Router Multi-Channel Setup
 
-This guide documents an end-to-end setup for running **9Router** and **PicoClaw** 24/7 on an ARM64 Android device (tested on Android 7 `aarch64`) using **Termux**, managed from a Linux workstation over **USB ADB + SSH**, with **WhatsApp Native** (`whatsmeow`) and **Telegram** multi-channel support.
+## Summary of Changes & Why They Matter
 
-> **Why this fork?**  
-> `go.mod` / `go.sum` in this repository updates `go.mau.fi/whatsmeow` (and `maunium.net/go/mautrix` for `go.mau.fi/util` compatibility) so WhatsApp Native pairing does not fail with `Client outdated (405)`.
+This fork/branch makes two targeted improvements so **PicoClaw** runs reliably with **WhatsApp Native (`whatsmeow`)** and **9Router** on resource-constrained ARM64 Android devices (tested on Android 7 `aarch64`):
+
+### 1. Fix WhatsApp Native `Client outdated (405)` Error (`go.mod`, `go.sum`)
+- **Problem:** Upstream `go.mod` pinned `go.mau.fi/whatsmeow` to `v0.0.0-20260219150138-7ae702b1eed4` (client version `2.3000.1033703022`), which WhatsApp WebSocket servers reject during handshake with:
+  ```text
+  [WhatsApp ERROR] Client outdated (405) connect failure (client version: 2.3000.1033703022)
+  ```
+- **Fix:**
+  - Upgraded `go.mau.fi/whatsmeow` to `v0.0.0-20261209130540-c9d56b97bb4c` (and toolchain directive `go 1.25.13` → `go 1.26.0`).
+  - Upgraded `maunium.net/go/mautrix` (`v0.27.0` → `v0.33.0`) to stay compatible with `go.mau.fi/util` (`v0.9.8` → `v0.11.1`), preventing `dbutil.UpgradeTable` compile errors in Matrix store packages.
+- **Result:** Native QR pairing and persistent WhatsApp WebSocket sessions connect cleanly without an external Node.js bridge.
+
+### 2. Document `whatsapp_native` Channel Routing & Android Termux + 9Router Deployment
+- **Why it matters:**
+  - `pkg/channels/manager.go` checks `channelType == "whatsapp"` for `BridgeURL != ""` and `channelType == "whatsapp_native" && settings.UseNative` for native `whatsmeow`. Using `"type": "whatsapp"` without `bridge_url` causes `No channels enabled` even when `"enabled": true` is set.
+  - Prebuilt binaries without `-tags whatsapp_native` fall back to `whatsapp_native_stub.go`. Cross-compiling from a workstation with `-tags "goolm,stdjson,whatsapp_native"` produces a single static ARM64 binary (~74 MB stripped) that runs cleanly inside `termux-chroot`.
+  - Documents real-world Termux/Android 7 edge cases: dead `dl.bintray.com` repos, `termux-chroot` quote splitting, USB port forwarding without colliding with local workstation services (`20129 -> 20128`), self-chat (`Message Yourself` / `@lid`) `allow_from` discovery, and concurrent WhatsApp + Telegram channels.
+
+---
+
+## Architecture
+
+```text
+[Workstation (Linux)] --USB ADB (8022, 20129)--> [Android Termux (aarch64)]
+   - Cross-compiles PicoClaw (whatsapp_native)       - 9Router (:20128) in tmux
+   - SSH management & 9Router web UI (:20129)        - PicoClaw Gateway in tmux + termux-chroot
+                                                     - Channels: WhatsApp Native + Telegram
+```
 
 ---
 
 ## 1. Prerequisites
 
-- **Workstation (Linux / Fedora):**
-  - `adb` (Android Platform Tools)
-  - `go` (`>= 1.26.0`, or `GOTOOLCHAIN=auto`) for cross-compiling `picoclaw`
-- **Android Device:**
-  - ARM64 (`uname -m` prints `aarch64`)
-  - **Developer Options → USB Debugging** enabled
-  - **Termux** installed
+- **Workstation (Linux):** `adb` (Android Platform Tools), `go` (`>= 1.26.0`, or `GOTOOLCHAIN=auto`)
+- **Android Device:** ARM64 (`uname -m` → `aarch64`), **USB Debugging** enabled, **Termux** installed
 
 ---
 
 ## 2. Termux Setup & SSH over USB
 
-### A. Fix legacy Termux repositories (Android 7 / older builds)
+### A. Remove dead legacy repos (if on older Android 7 Termux builds)
 If `pkg update` fails with `404 Not Found` on `dl.bintray.com`:
 ```bash
 rm -f $PREFIX/etc/apt/sources.list.d/*.list
 pkg update
 ```
 
-### B. Install required packages & start SSH
+### B. Install packages & start SSH
 ```bash
 pkg install -y openssh tmux proot wget tar nodejs
-passwd          # set your SSH password
-whoami          # note your Termux username, e.g. <TERMUX_USER>
+passwd          # set SSH password
+whoami          # note username, e.g. <TERMUX_USER>
 sshd            # listens on port 8022
 ```
 
-### C. Connect from your workstation via USB
+### C. Connect from workstation via USB
 ```bash
 adb devices
 adb forward tcp:8022 tcp:8022
 ssh -p 8022 <TERMUX_USER>@localhost
 ```
 
-*(Optional)* Auto-start `sshd` whenever Termux opens:
+*(Optional)* Auto-start `sshd` when Termux opens:
 ```bash
 echo 'pgrep -x sshd >/dev/null || sshd' >> ~/.bashrc
 ```
 
 ---
 
-## 3. Install & Run 9Router on Termux
+## 3. Run 9Router on Termux
 
-Inside your Termux SSH session:
+Inside Termux SSH:
 ```bash
 npm install -g 9router
 tmux new -s 9router
 9router
 ```
-Detach from `tmux` without stopping `9router`: press **`Ctrl+B`**, release, then **`D`**.
+Detach without stopping: press **`Ctrl+B`**, release, then **`D`**.
 
-### Access 9Router Dashboard from Workstation
-`9router` listens on port `20128` on the phone. If port `20128` is already used on your workstation, forward a different local port (e.g. `20129`):
+Forward `9router` to your workstation (use `20129` locally if `20128` is already occupied on your workstation):
 ```bash
 adb forward tcp:20129 tcp:20128
 ```
-Open `http://localhost:20129` in your workstation browser, connect your AI providers/models, and note your API key (`<9ROUTER_API_KEY>`) and model/combo ID (`<9ROUTER_MODEL_ID>`).
+Open `http://localhost:20129`, configure your AI providers, and note `<9ROUTER_API_KEY>` and `<9ROUTER_MODEL_ID>`.
 
 ---
 
 ## 4. Cross-Compile & Deploy PicoClaw (`whatsapp_native`)
 
-The standard prebuilt release may not include the latest `whatsmeow` or `whatsapp_native` tag. Build the ARM64 binary on your workstation:
-
+Build on your workstation:
 ```bash
 GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
   go build -tags "goolm,stdjson,whatsapp_native" -ldflags "-s -w" \
   -o build/picoclaw-linux-arm64 ./cmd/picoclaw
 ```
 
-### Deploy to Termux
-Option A — via `scp` (directly into Termux home):
+Deploy to Termux (via `scp` or `adb push` to `/data/local/tmp` if Termux lacks `/sdcard` permission):
 ```bash
+# Option A: scp
 scp -P 8022 build/picoclaw-linux-arm64 <TERMUX_USER>@localhost:~/picoclaw/picoclaw
-```
 
-Option B — via `adb push` (no Termux storage permission required):
-```bash
+# Option B: adb push (no Termux storage permission required)
 adb push build/picoclaw-linux-arm64 /data/local/tmp/picoclaw
 adb shell "chmod 644 /data/local/tmp/picoclaw"
-```
-Then inside Termux SSH:
-```bash
-mkdir -p ~/picoclaw
-cp /data/local/tmp/picoclaw ~/picoclaw/picoclaw && chmod +x ~/picoclaw/picoclaw
+# Then inside Termux SSH:
+mkdir -p ~/picoclaw && cp /data/local/tmp/picoclaw ~/picoclaw/picoclaw && chmod +x ~/picoclaw/picoclaw
 ```
 
 ---
 
-## 5. Configure PicoClaw (`~/.picoclaw/config.json`)
+## 5. Configure `~/.picoclaw/config.json`
 
-Generate the initial config:
+Initialize config:
 ```bash
 termux-chroot ~/picoclaw/picoclaw onboard
 ```
 
-*(Optional)* Add a shell alias outside `termux-chroot`:
-```bash
-echo 'alias picoclaw="termux-chroot ~/picoclaw/picoclaw"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-Edit `~/.picoclaw/config.json`:
-
-### A. Point default model to local 9Router
+### A. Connect to local 9Router
 Under `agents.defaults`:
 ```json
 "agents": {
@@ -126,7 +132,7 @@ Under `agents.defaults`:
 }
 ```
 
-Under `model_list`, add:
+Add to `model_list`:
 ```json
 {
   "model_name": "9router",
@@ -138,8 +144,7 @@ Under `model_list`, add:
 ```
 
 ### B. Enable WhatsApp Native (`channel_list.whatsapp`)
-> **Important:** `manager.go` requires `"type": "whatsapp_native"` (not `"whatsapp"`, which expects a bridge URL).
-
+Use `"type": "whatsapp_native"` (not `"whatsapp"`):
 ```json
 "whatsapp": {
   "enabled": true,
@@ -160,11 +165,10 @@ Under `model_list`, add:
 }
 ```
 
-> **Tip for "Message Yourself" (self-talk) & multi-device IDs:**  
-> WhatsApp may send your self-chat `sender_id` with a device suffix (`:0@s.whatsapp.net`) or `@lid`. If messages are silently ignored, temporarily set `"log_level": "debug"` under `gateway` and `"allow_from": []`, send a test message, read the exact `sender_id` from the `WhatsApp message received` log, and put that exact string into `allow_from`.
+> **Note on "Message Yourself" / Multi-Device IDs:**  
+> WhatsApp may deliver self-messages with a `:0@s.whatsapp.net` device suffix or `@lid` JID. If messages are ignored, temporarily set `gateway.log_level` to `"debug"` and `"allow_from": []`, send a message, check `sender_id` in the `WhatsApp message received` log, and lock `allow_from` back to that exact ID.
 
 ### C. Enable Telegram concurrently (`channel_list.telegram`, optional)
-PicoClaw supports multiple channels in a single `gateway` process:
 ```json
 "telegram": {
   "enabled": true,
@@ -191,34 +195,17 @@ PicoClaw supports multiple channels in a single `gateway` process:
 
 ---
 
-## 6. Run 24/7 & Keep Alive on Android
+## 6. Run 24/7 on Android
 
-1. **Acquire Termux Wake Lock** (prevents CPU sleep when screen turns off):
-   ```bash
-   termux-wake-lock
-   ```
-2. **Start PicoClaw Gateway in `tmux`:**
-   ```bash
-   tmux new -s picoclaw
-   termux-chroot ~/picoclaw/picoclaw gateway
-   ```
-3. **Pair WhatsApp:** Scan the terminal QR code via **WhatsApp → Linked Devices → Link a Device**.
-4. **Detach `tmux`:** Press **`Ctrl+B`**, release, then **`D`**.
-5. **Android Battery Settings:** Disable battery optimization / allow background running for **Termux**, and lock Termux in **Recent Apps** so the OS does not kill it.
+```bash
+termux-wake-lock
+tmux new -s picoclaw
+termux-chroot ~/picoclaw/picoclaw gateway
+```
+1. Scan the terminal QR code via **WhatsApp → Linked Devices → Link a Device**.
+2. Detach `tmux` with **`Ctrl+B`** then **`D`**.
+3. Disable Android battery optimization for **Termux** and lock Termux in **Recent Apps**.
 
----
-
-## 7. Useful Operations
-
-- **View recent logs without attaching:**
-  ```bash
-  tmux capture-pane -t picoclaw -p -S -50
-  tmux capture-pane -t 9router -p -S -50
-  ```
-- **Attach to live logs:** `tmux attach -t picoclaw` (exit with `Ctrl+B` then `D`, not `Ctrl+C`).
-- **One-shot test:** `termux-chroot bash -c '~/picoclaw/picoclaw agent -m "Hello"'`
-- **Re-forward USB ports after reconnecting cable:**
-  ```bash
-  adb forward tcp:8022 tcp:8022
-  adb forward tcp:20129 tcp:20128
-  ```
+### Useful Commands
+- **Check logs safely without attaching:** `tmux capture-pane -t picoclaw -p -S -50`
+- **One-shot CLI test (avoiding `termux-chroot` quote splitting):** `termux-chroot bash -c '~/picoclaw/picoclaw agent -m "Hello"'`
