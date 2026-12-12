@@ -818,8 +818,13 @@ func normalizeImportedSkillContent(content []byte, skillName string) []byte {
 	if description == "" {
 		description = "Imported skill"
 	}
-	if len(description) > 1024 {
-		description = strings.TrimSpace(description[:1024])
+	remaining := skills.MaxDescriptionLength
+	for offset := range description {
+		if remaining == 0 {
+			description = strings.TrimSpace(description[:offset])
+			break
+		}
+		remaining--
 	}
 
 	body = strings.TrimLeft(body, "\n")

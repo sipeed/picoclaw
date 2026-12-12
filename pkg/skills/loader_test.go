@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,18 @@ func TestSkillsInfoValidate(t *testing.T) {
 			skillName:   "valid-skill",
 			description: "a valid skill description",
 			wantErr:     false,
+		},
+		{
+			name:        "multibyte-description-at-limit",
+			skillName:   "translate",
+			description: strings.Repeat("界", MaxDescriptionLength),
+		},
+		{
+			name:        "multibyte-description-over-limit",
+			skillName:   "translate",
+			description: strings.Repeat("界", MaxDescriptionLength+1),
+			wantErr:     true,
+			errContains: []string{"description exceeds"},
 		},
 		{
 			name:        "empty-name",

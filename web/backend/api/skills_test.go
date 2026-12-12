@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/skills"
 )
 
 func setClawHubBaseURL(cfg *config.Config, baseURL string) {
@@ -252,6 +254,20 @@ func TestHandleGetSkillUsesResolvedPath(t *testing.T) {
 	if resp.Content != "# Display Name\n" {
 		t.Fatalf("content = %q", resp.Content)
 	}
+}
+
+func TestImportSkillTruncatesDescriptionAtCharacterBoundary(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	want := strings.Repeat("界", skills.MaxDescriptionLength)
+	content := []byte("---\nname: translate\ndescription: " + want + "extra\n---\n\n# Translate\n")
+
+	item, status, err := importUploadedMarkdownSkill(cfg, "translate.md", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, want, item.Description)
 }
 
 func TestHandleImportSkill(t *testing.T) {
