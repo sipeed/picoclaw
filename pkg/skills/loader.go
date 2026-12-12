@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
@@ -49,8 +50,8 @@ func (info SkillInfo) validate() error {
 
 	if info.Description == "" {
 		errs = errors.Join(errs, errors.New("description is required"))
-	} else if len(info.Description) > MaxDescriptionLength {
-		errs = errors.Join(errs, fmt.Errorf("description exceeds %d character", MaxDescriptionLength))
+	} else if utf8.RuneCountInString(info.Description) > MaxDescriptionLength {
+		errs = errors.Join(errs, fmt.Errorf("description exceeds %d characters", MaxDescriptionLength))
 	}
 	return errs
 }
