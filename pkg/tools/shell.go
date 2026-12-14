@@ -97,7 +97,45 @@ var (
 		regexp.MustCompile(`\bssh\b.*@`),
 		regexp.MustCompile(`\beval\b`),
 		regexp.MustCompile(`\bsource\s+.*\.sh\b`),
+
+		// Inline-code execution through a shell or script interpreter
+		// (CVE-2026-36045 / GHSA-cv2p-68f4-f4pw). Without these, `bash -c 'id'`,
+		// `echo id | /bin/sh` or `python3 -c '...'` bypass every rule above.
+		// guardCommand also matches a copy of the command with quotes and
+		// backslashes removed, so `b''ash -c` and `ba\sh -c` are caught too.
+		//
+		// Shell with an inline script (`sh -c`, `bash -lc`, `/bin/sh -e -c`).
+		// The (^|[^\w.-]) prefix keeps `./run.sh -c` and `foo-sh` allowed.
+		regexp.MustCompile(`(^|[^\w.-])(ba|da|z|k|mk|c|tc|fi|a)?sh\s+(-[a-z]+\s+)*-[a-z]*c\b`),
+		regexp.MustCompile(`\bbusybox\s+(ba|a)?sh\b`),
+		// Pipe, redirect or `-s` into a shell, from any path (`| /bin/sh`).
+		regexp.MustCompile(`\|\s*(\S*/)?(ba|da|z|k|mk|c|tc|fi|a)?sh\b`),
+		regexp.MustCompile(`(^|[^\w.-])(ba|da|z|k|mk|c|tc|fi|a)?sh\s*(<|-s\b)`),
+		// Script interpreters with inline code, or reading code from a pipe.
+		regexp.MustCompile(`\b(python[0-9.]*|pypy[0-9.]*)\s+(-[a-z]+\s+)*-[a-z]*c\b`),
+		regexp.MustCompile(`\b(perl|ruby)\s+(-[a-z]+\s+)*-[a-z]*e\b`),
+		regexp.MustCompile(`\bnode(js)?\s+(-\S+\s+)*(-e|-p|--eval|--print)\b`),
+		regexp.MustCompile(`\bphp\s+(-\S+\s+)*-r\b`),
+		regexp.MustCompile(`\blua[0-9.]*\s+(-\S+\s+)*-e\b`),
+		regexp.MustCompile(`\b(deno|bun)\s+eval\b`),
+		regexp.MustCompile(`\|\s*(\S*/)?(python[0-9.]*|pypy[0-9.]*|perl|ruby|node(js)?|php|lua[0-9.]*)\b`),
+		// awk as a shell-out gadget.
+		regexp.MustCompile(`\bawk\b.*\bsystem\s*\(`),
+		// Here-strings and process substitution feed arbitrary input to a command.
+		regexp.MustCompile(`<<<`),
+		regexp.MustCompile(`[<>]\(`),
+		// ANSI-C quoting ($'\x69d') and $IFS are only used to obfuscate. The
+		// prefix keeps `grep '^$'` (an empty-line regex) allowed.
+		regexp.MustCompile(`(^|[\s=(;|&])\$'`),
+		regexp.MustCompile(`\$ifs\b`),
+		// Making a file executable (chmod +x, u+x, a+rx, ...).
+		regexp.MustCompile(`\bchmod\s+(-\S+\s+)*[ugoa]*[+=][rwxst]*x`),
 	}
+
+	// shellQuoteStripper removes the characters a POSIX shell drops when it
+	// parses a word, so `b''a"s"h -c` and `ba\sh -c` both read as `bash -c`
+	// when guardCommand checks the deny patterns a second time.
+	shellQuoteStripper = strings.NewReplacer("'", "", "\"", "", "\\", "")
 
 	// windowsDenyPatterns contains PowerShell-specific deny patterns that only
 	// apply on Windows, where commands are executed via powershell -Command.
@@ -1156,8 +1194,10 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	// Deny patterns always apply, even when a command matches a custom allow rule.
 	// Custom allow rules can permit a command, but must not disable secret-safety
 	// deny rules such as jq env access checks (#3079).
+	unquoted := shellQuoteStripper.Replace(lower)
+	recheck := unquoted != lower
 	for _, pattern := range t.denyPatterns {
-		if pattern.MatchString(lower) {
+		if pattern.MatchString(lower) || (recheck && pattern.MatchString(unquoted)) {
 			return "Command blocked by safety guard (dangerous pattern detected)"
 		}
 	}
