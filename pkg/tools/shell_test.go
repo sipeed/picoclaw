@@ -209,7 +209,7 @@ func TestShellTool_StderrCapture(t *testing.T) {
 	ctx := context.Background()
 	args := map[string]any{
 		"action":  "run",
-		"command": "sh -c 'echo stdout; echo stderr >&2'",
+		"command": "echo stdout; echo stderr >&2",
 	}
 
 	result := tool.Execute(ctx, args)
@@ -234,7 +234,7 @@ func TestShellTool_OutputTruncation(t *testing.T) {
 	// Generate long output (>10000 chars)
 	args := map[string]any{
 		"action":  "run",
-		"command": "python3 -c \"print('x' * 20000)\" || echo " + strings.Repeat("x", 20000),
+		"command": "head -c 20000 /dev/zero | tr '\\0' x",
 	}
 
 	result := tool.Execute(ctx, args)
@@ -598,7 +598,7 @@ func TestShellTool_ExitCodeDetails(t *testing.T) {
 	ctx := context.Background()
 	args := map[string]any{
 		"action":  "run",
-		"command": "sh -c 'exit 42'",
+		"command": "exit 42",
 	}
 
 	result := tool.Execute(ctx, args)
@@ -1378,10 +1378,10 @@ func TestShellTool_Read_NonPTY_Running(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "test")
 
 	// Start a long-running process that produces output over time
-	// Using sh -c with sleep at the end so process doesn't exit immediately
+	// Sleep at the end so the process doesn't exit immediately
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "run",
-		"command":    "sh -c 'echo line1; sleep 0.5; echo line2; sleep 0.5; echo line3; sleep 10'",
+		"command":    "echo line1; sleep 0.5; echo line2; sleep 0.5; echo line3; sleep 10",
 		"pty":        false,
 		"background": "true",
 	})
@@ -1447,10 +1447,10 @@ func TestShellTool_ProcessGroupKill(t *testing.T) {
 	ctx := WithToolContext(context.Background(), "cli", "test")
 
 	// Start a shell that spawns child processes (non-PTY mode)
-	// The sh -c command creates child sleep processes
+	// The shell running the command spawns child sleep processes
 	result := tool.Execute(ctx, map[string]any{
 		"action":     "run",
-		"command":    "sh -c 'sleep 30 & sleep 30 & wait'",
+		"command":    "sleep 30 & sleep 30 & wait",
 		"pty":        false,
 		"background": "true",
 	})
