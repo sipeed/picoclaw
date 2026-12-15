@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 // handlePassiveNotice records a no-reply message in the session history and
@@ -40,6 +42,22 @@ func (al *AgentLoop) handlePassiveNotice(msg bus.InboundMessage) bool {
 	}
 
 	agent.Sessions.AddMessage(sessionKey, "user", msg.Content)
+
+	// The context manager builds the prompt from its OWN copy of history
+	// (seahorse: SQLite), not from the session store. Without this the notice
+	// was recorded but the model never saw it. Same store-then-ingest pair a
+	// turn uses for its messages.
+	if al.contextManager != nil {
+		if err := al.contextManager.Ingest(context.Background(), &IngestRequest{
+			SessionKey: sessionKey,
+			Message:    providers.Message{Role: "user", Content: msg.Content},
+		}); err != nil {
+			logger.WarnCF("agent", "Passive notice: context ingest failed", map[string]any{
+				"session_key": sessionKey,
+				"error":       err.Error(),
+			})
+		}
+	}
 
 	logger.InfoCF("agent", "Passive notice recorded (no turn)", map[string]any{
 		"channel":     msg.Channel,
