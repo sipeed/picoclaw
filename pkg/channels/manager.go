@@ -82,6 +82,16 @@ type channelWorker struct {
 	done       chan struct{}
 	mediaDone  chan struct{}
 	limiter    *rate.Limiter
+
+	// enqueueMu coordinates queue sends with worker retirement. Enqueue paths
+	// hold RLock while checking retired and sending on a queue; retire closes
+	// retiring first, then takes Lock before closing the queues. An in-flight
+	// enqueue therefore either finishes before the queues close or aborts via
+	// retiring, and never sends on a closed channel.
+	enqueueMu  sync.RWMutex
+	retired    bool
+	retiring   chan struct{}
+	retireOnce sync.Once
 }
 
 type Manager struct {
@@ -1387,21 +1397,16 @@ func (m *Manager) StopAll(ctx context.Context) error {
 		m.dispatchTask = nil
 	}
 
-	// Close all worker queues and wait for them to drain
+	// Retire all workers: abort in-flight enqueues, close the worker queues and
+	// wait for them to drain.
 	for _, w := range m.workers {
 		if w != nil {
-			close(w.queue)
+			w.retire()
 		}
 	}
 	for _, w := range m.workers {
 		if w != nil {
 			<-w.done
-		}
-	}
-	// Close all media worker queues and wait for them to drain
-	for _, w := range m.workers {
-		if w != nil {
-			close(w.mediaQueue)
 		}
 	}
 	for _, w := range m.workers {
@@ -1450,7 +1455,73 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 		mediaQueue: make(chan bus.OutboundMediaMessage, defaultChannelQueueSize),
 		done:       make(chan struct{}),
 		mediaDone:  make(chan struct{}),
+		retiring:   make(chan struct{}),
 		limiter:    rate.NewLimiter(rate.Limit(rateVal), burst),
+	}
+}
+
+// enqueueResult reports whether a message was handed to a worker queue.
+type enqueueResult int
+
+const (
+	enqueueOK enqueueResult = iota
+	enqueueRetired
+	enqueueCanceled
+)
+
+// retire marks the worker as retired and closes its queues. In-flight enqueues
+// either complete before the queues close or abort via retiring. retire is
+// idempotent.
+func (w *channelWorker) retire() {
+	w.retireOnce.Do(func() {
+		close(w.retiring)
+	})
+
+	w.enqueueMu.Lock()
+	defer w.enqueueMu.Unlock()
+	if w.retired {
+		return
+	}
+	w.retired = true
+	close(w.queue)
+	close(w.mediaQueue)
+}
+
+// enqueueMessage hands msg to the worker message queue. It returns enqueueOK
+// once the message is queued, enqueueRetired if the worker retired first, or
+// enqueueCanceled if ctx ended first. A message is never sent after the queue
+// is closed.
+func (w *channelWorker) enqueueMessage(ctx context.Context, msg bus.OutboundMessage) enqueueResult {
+	w.enqueueMu.RLock()
+	defer w.enqueueMu.RUnlock()
+	if w.retired {
+		return enqueueRetired
+	}
+	select {
+	case w.queue <- msg:
+		return enqueueOK
+	case <-w.retiring:
+		return enqueueRetired
+	case <-ctx.Done():
+		return enqueueCanceled
+	}
+}
+
+// enqueueMedia hands msg to the worker media queue with the same retirement
+// guarantees as enqueueMessage.
+func (w *channelWorker) enqueueMedia(ctx context.Context, msg bus.OutboundMediaMessage) enqueueResult {
+	w.enqueueMu.RLock()
+	defer w.enqueueMu.RUnlock()
+	if w.retired {
+		return enqueueRetired
+	}
+	select {
+	case w.mediaQueue <- msg:
+		return enqueueOK
+	case <-w.retiring:
+		return enqueueRetired
+	case <-ctx.Done():
+		return enqueueCanceled
 	}
 }
 
@@ -1680,11 +1751,17 @@ func (m *Manager) dispatchOutbound(ctx context.Context) {
 		m.bus.OutboundChan(),
 		func(msg bus.OutboundMessage) string { return outboundMessageChannel(msg) },
 		func(ctx context.Context, w *channelWorker, msg bus.OutboundMessage) bool {
-			select {
-			case w.queue <- msg:
+			switch w.enqueueMessage(ctx, msg) {
+			case enqueueOK:
 				m.publishOutboundQueued(outboundMessageChannel(msg), msg)
 				return true
-			case <-ctx.Done():
+			case enqueueRetired:
+				logger.WarnCF("channels", "Channel worker retired, dropping outbound message", map[string]any{
+					"channel": outboundMessageChannel(msg),
+					"chat_id": outboundMessageChatID(msg),
+				})
+				return true
+			default:
 				return false
 			}
 		},
@@ -1701,11 +1778,17 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 		m.bus.OutboundMediaChan(),
 		func(msg bus.OutboundMediaMessage) string { return outboundMediaChannel(msg) },
 		func(ctx context.Context, w *channelWorker, msg bus.OutboundMediaMessage) bool {
-			select {
-			case w.mediaQueue <- msg:
+			switch w.enqueueMedia(ctx, msg) {
+			case enqueueOK:
 				m.publishOutboundMediaQueued(outboundMediaChannel(msg), msg)
 				return true
-			case <-ctx.Done():
+			case enqueueRetired:
+				logger.WarnCF("channels", "Channel worker retired, dropping outbound media message", map[string]any{
+					"channel": outboundMediaChannel(msg),
+					"chat_id": outboundMediaChatID(msg),
+				})
+				return true
+			default:
 				return false
 			}
 		},
@@ -2025,9 +2108,8 @@ func (m *Manager) UnregisterChannel(name string) {
 		m.unregisterChannelHTTPHandler(name, ch)
 	}
 	if w, ok := m.workers[name]; ok && w != nil {
-		close(w.queue)
+		w.retire()
 		<-w.done
-		close(w.mediaQueue)
 		<-w.mediaDone
 	}
 	delete(m.workers, name)
@@ -2099,7 +2181,7 @@ func (m *Manager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) e
 
 func (m *Manager) SendToChannel(ctx context.Context, channelName, chatID, content string) error {
 	m.mu.RLock()
-	_, exists := m.channels[channelName]
+	channel, exists := m.channels[channelName]
 	w, wExists := m.workers[channelName]
 	m.mu.RUnlock()
 
@@ -2114,17 +2196,18 @@ func (m *Manager) SendToChannel(ctx context.Context, channelName, chatID, conten
 	msg = bus.NormalizeOutboundMessage(msg)
 
 	if wExists && w != nil {
-		select {
-		case w.queue <- msg:
+		switch w.enqueueMessage(ctx, msg) {
+		case enqueueOK:
 			m.publishOutboundQueued(channelName, msg)
 			return nil
-		case <-ctx.Done():
+		case enqueueRetired:
+			return fmt.Errorf("channel %s worker is retired", channelName)
+		default:
 			return ctx.Err()
 		}
 	}
 
 	// Fallback: direct send (should not happen)
-	channel, _ := m.channels[channelName]
 	_, err := channel.Send(ctx, msg)
 	return err
 }
