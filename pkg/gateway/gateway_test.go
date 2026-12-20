@@ -16,7 +16,42 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/media"
 )
+
+func TestConfigureMediaStoreRetainsRefsAcrossReload(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tools.MediaCleanup.Enabled = true
+	cfg.Tools.MediaCleanup.MaxAge = 10
+	cfg.Tools.MediaCleanup.Interval = 60
+
+	runningServices := &services{}
+	configureMediaStore(runningServices, cfg)
+	store, ok := runningServices.MediaStore.(*media.FileMediaStore)
+	if !ok {
+		t.Fatalf("MediaStore type = %T, want *media.FileMediaStore", runningServices.MediaStore)
+	}
+	t.Cleanup(store.Stop)
+
+	path := filepath.Join(t.TempDir(), "in-flight.jpg")
+	if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	ref, err := store.Store(path, media.MediaMeta{Source: "test"}, "in-flight")
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+
+	stopAndCleanupServices(runningServices, time.Second, true)
+	configureMediaStore(runningServices, cfg)
+
+	if runningServices.MediaStore != store {
+		t.Fatal("reload replaced the media store while work could still hold refs")
+	}
+	if got, err := runningServices.MediaStore.Resolve(ref); err != nil || got != path {
+		t.Errorf("in-flight ref should resolve after reload, got path %q and error %v", got, err)
+	}
+}
 
 func TestRun_StartupFailuresReturnErrorAndEmitStructuredLog(t *testing.T) {
 	t.Parallel()
