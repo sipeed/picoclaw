@@ -560,6 +560,63 @@ func TestStartStopLifecycle(t *testing.T) {
 	store.Stop()
 }
 
+func TestConfigureCleanerUpdatesPolicyWithoutReplacingStore(t *testing.T) {
+	store := NewFileMediaStoreWithCleanup(MediaCleanerConfig{
+		Enabled:  false,
+		MaxAge:   10 * time.Minute,
+		Interval: time.Hour,
+	})
+	store.Start()
+	defer store.Stop()
+
+	dir := t.TempDir()
+	now := time.Now()
+	store.mu.Lock()
+	store.nowFunc = func() time.Time { return now.Add(-2 * time.Minute) }
+	store.mu.Unlock()
+	livePath := createTempFile(t, dir, "live.jpg")
+	liveRef, err := store.Store(livePath, MediaMeta{Source: "test"}, "live")
+	if err != nil {
+		t.Fatalf("Store(live) failed: %v", err)
+	}
+	store.mu.Lock()
+	store.nowFunc = func() time.Time { return now.Add(-10 * time.Minute) }
+	store.mu.Unlock()
+	expiredPath := createTempFile(t, dir, "expired.jpg")
+	expiredRef, err := store.Store(expiredPath, MediaMeta{Source: "test"}, "expired")
+	if err != nil {
+		t.Fatalf("Store(expired) failed: %v", err)
+	}
+	store.mu.Lock()
+	store.nowFunc = func() time.Time { return now }
+	store.mu.Unlock()
+
+	store.ConfigureCleaner(MediaCleanerConfig{
+		Enabled:  true,
+		MaxAge:   5 * time.Minute,
+		Interval: 5 * time.Millisecond,
+	})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_, refErr := store.Resolve(expiredRef)
+		_, fileErr := os.Stat(expiredPath)
+		if refErr != nil && os.IsNotExist(fileErr) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := store.Resolve(expiredRef); err == nil {
+		t.Fatal("background cleaner did not apply its updated policy")
+	}
+	if _, err := os.Stat(expiredPath); !os.IsNotExist(err) {
+		t.Errorf("expired media file should be removed after reconfiguration: %v", err)
+	}
+	if got, err := store.Resolve(liveRef); err != nil || got != livePath {
+		t.Errorf("live ref should remain resolvable on the same store, got path %q and error %v", got, err)
+	}
+}
+
 func TestCleanExpiredZeroMaxAge(t *testing.T) {
 	store := NewFileMediaStoreWithCleanup(MediaCleanerConfig{
 		Enabled:  true,
@@ -587,7 +644,7 @@ func TestStartDisabledIsNoop(t *testing.T) {
 		MaxAge:   time.Minute,
 		Interval: time.Minute,
 	})
-	// Should not start any goroutine or panic
+	// Should not start a cleanup ticker or panic.
 	store.Start()
 	store.Stop()
 }
