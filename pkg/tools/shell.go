@@ -276,17 +276,17 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 	case "run":
 		return t.executeRun(ctx, args)
 	case "list":
-		return t.executeList()
+		return t.executeList(ctx)
 	case "poll":
-		return t.executePoll(args)
+		return t.executePoll(ctx, args)
 	case "read":
-		return t.executeRead(args)
+		return t.executeRead(ctx, args)
 	case "write":
-		return t.executeWrite(args)
+		return t.executeWrite(ctx, args)
 	case "kill":
-		return t.executeKill(args)
+		return t.executeKill(ctx, args)
 	case "send-keys":
-		return t.executeSendKeys(args)
+		return t.executeSendKeys(ctx, args)
 	default:
 		return ErrorResult(fmt.Sprintf("unknown action: %s", action))
 	}
@@ -377,10 +377,60 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolRes
 	}
 
 	if isBackground {
-		return t.runBackground(ctx, command, cwd, isPty)
+		channel := strings.TrimSpace(ToolChannel(ctx))
+		if channel == "" {
+			channel, _ = args["__channel"].(string)
+			channel = strings.TrimSpace(channel)
+		}
+		chatID := strings.TrimSpace(ToolChatID(ctx))
+		if chatID == "" {
+			chatID, _ = args["__chat_id"].(string)
+			chatID = strings.TrimSpace(chatID)
+		}
+		return t.runBackground(ctx, command, cwd, isPty, channel, chatID)
 	}
 
 	return t.runSync(ctx, command, cwd)
+}
+
+func (t *ExecTool) authorizeSessionContext(ctx context.Context) (string, string, *ToolResult) {
+	channel := strings.TrimSpace(ToolChannel(ctx))
+	chatID := strings.TrimSpace(ToolChatID(ctx))
+	if channel == "" {
+		return "", "", ErrorResult("exec session actions require channel context")
+	}
+	if !t.allowRemote && !constants.IsInternalChannel(channel) {
+		return "", "", ErrorResult("exec session actions are restricted to internal channels")
+	}
+	if !constants.IsInternalChannel(channel) && chatID == "" {
+		return "", "", ErrorResult("exec session actions require chat context")
+	}
+	return channel, chatID, nil
+}
+
+func (t *ExecTool) authorizeSession(ctx context.Context, sessionID, input string, guardInput bool) (*ProcessSession, *ToolResult) {
+	channel, chatID, errResult := t.authorizeSessionContext(ctx)
+	if errResult != nil {
+		return nil, errResult
+	}
+
+	session, err := t.sessionManager.Get(sessionID)
+	if err != nil {
+		if errors.Is(err, ErrSessionNotFound) {
+			return nil, ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+		}
+		return nil, ErrorResult(err.Error())
+	}
+	if !constants.IsInternalChannel(channel) && !session.OwnedBy(channel, chatID) {
+		return nil, ErrorResult(fmt.Sprintf("session not accessible from channel %s/%s", channel, chatID))
+	}
+
+	if guardInput && input != "" {
+		if errResult := t.guardSessionInput(input); errResult != nil {
+			return nil, errResult
+		}
+	}
+	return session, nil
 }
 
 func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult {
@@ -504,10 +554,12 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult
 	}
 }
 
-func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEnabled bool) *ToolResult {
+func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEnabled bool, channel, chatID string) *ToolResult {
 	sessionID := generateSessionID()
 	session := &ProcessSession{
 		ID:         sessionID,
+		Channel:    channel,
+		ChatID:     chatID,
 		Command:    command,
 		PTY:        ptyEnabled,
 		Background: true,
@@ -726,8 +778,17 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 	}
 }
 
-func (t *ExecTool) executeList() *ToolResult {
-	sessions := t.sessionManager.List()
+func (t *ExecTool) executeList(ctx context.Context) *ToolResult {
+	channel, chatID, errResult := t.authorizeSessionContext(ctx)
+	if errResult != nil {
+		return errResult
+	}
+	var sessions []SessionInfo
+	if constants.IsInternalChannel(channel) {
+		sessions = t.sessionManager.List()
+	} else {
+		sessions = t.sessionManager.ListOwned(channel, chatID)
+	}
 	resp := ExecResponse{
 		Sessions: sessions,
 	}
@@ -742,18 +803,15 @@ func (t *ExecTool) executeList() *ToolResult {
 	}
 }
 
-func (t *ExecTool) executePoll(args map[string]any) *ToolResult {
+func (t *ExecTool) executePoll(ctx context.Context, args map[string]any) *ToolResult {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
 		return ErrorResult("sessionId is required")
 	}
 
-	session, err := t.sessionManager.Get(sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSessionNotFound) {
-			return ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
-		}
-		return ErrorResult(err.Error())
+	session, errResult := t.authorizeSession(ctx, sessionID, "", false)
+	if errResult != nil {
+		return errResult
 	}
 
 	resp := ExecResponse{
@@ -771,18 +829,15 @@ func (t *ExecTool) executePoll(args map[string]any) *ToolResult {
 	}
 }
 
-func (t *ExecTool) executeRead(args map[string]any) *ToolResult {
+func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolResult {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
 		return ErrorResult("sessionId is required")
 	}
 
-	session, err := t.sessionManager.Get(sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSessionNotFound) {
-			return ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
-		}
-		return ErrorResult(err.Error())
+	session, errResult := t.authorizeSession(ctx, sessionID, "", false)
+	if errResult != nil {
+		return errResult
 	}
 
 	output := session.Read()
@@ -802,7 +857,7 @@ func (t *ExecTool) executeRead(args map[string]any) *ToolResult {
 	}
 }
 
-func (t *ExecTool) executeWrite(args map[string]any) *ToolResult {
+func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolResult {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
 		return ErrorResult("sessionId is required")
@@ -813,19 +868,16 @@ func (t *ExecTool) executeWrite(args map[string]any) *ToolResult {
 		return ErrorResult("data is required")
 	}
 
-	session, err := t.sessionManager.Get(sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSessionNotFound) {
-			return ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
-		}
-		return ErrorResult(err.Error())
+	session, errResult := t.authorizeSession(ctx, sessionID, data, true)
+	if errResult != nil {
+		return errResult
 	}
 
 	if session.IsDone() {
 		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
-	if err = session.Write(data); err != nil {
+	if err := session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
 			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
@@ -846,25 +898,22 @@ func (t *ExecTool) executeWrite(args map[string]any) *ToolResult {
 	}
 }
 
-func (t *ExecTool) executeKill(args map[string]any) *ToolResult {
+func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *ToolResult {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
 		return ErrorResult("sessionId is required")
 	}
 
-	session, err := t.sessionManager.Get(sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSessionNotFound) {
-			return ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
-		}
-		return ErrorResult(err.Error())
+	session, errResult := t.authorizeSession(ctx, sessionID, "", false)
+	if errResult != nil {
+		return errResult
 	}
 
 	if session.IsDone() {
 		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
-	if err = session.Kill(); err != nil {
+	if err := session.Kill(); err != nil {
 		return ErrorResult(fmt.Sprintf("failed to kill session: %v", err))
 	}
 
@@ -1041,7 +1090,7 @@ func encodeKeySequence(tokens []string, ptyKeyMode PtyKeyMode) (string, error) {
 	return result, nil
 }
 
-func (t *ExecTool) executeSendKeys(args map[string]any) *ToolResult {
+func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *ToolResult {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
 		return ErrorResult("sessionId is required")
@@ -1070,12 +1119,9 @@ func (t *ExecTool) executeSendKeys(args map[string]any) *ToolResult {
 		return ErrorResult("keys cannot be empty")
 	}
 
-	session, err := t.sessionManager.Get(sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSessionNotFound) {
-			return ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
-		}
-		return ErrorResult(err.Error())
+	session, errResult := t.authorizeSession(ctx, sessionID, "", false)
+	if errResult != nil {
+		return errResult
 	}
 
 	ptyKeyMode := session.GetPtyKeyMode()
@@ -1084,12 +1130,15 @@ func (t *ExecTool) executeSendKeys(args map[string]any) *ToolResult {
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("invalid key: %v", err))
 	}
+	if guardError := t.guardSessionInput(data); guardError != nil {
+		return guardError
+	}
 
 	if session.IsDone() {
 		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 	}
 
-	if err = session.Write(data); err != nil {
+	if err := session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
 			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
@@ -1109,6 +1158,17 @@ func (t *ExecTool) executeSendKeys(args map[string]any) *ToolResult {
 		ForLLM:  string(respData),
 		IsError: false,
 	}
+}
+
+func (t *ExecTool) guardSessionInput(input string) *ToolResult {
+	cwd := t.workingDir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if guardError := t.guardCommand(input, cwd); guardError != "" {
+		return ErrorResult(guardError)
+	}
+	return nil
 }
 
 // expandPowerShellEnvVars expands environment variable syntax used by both
