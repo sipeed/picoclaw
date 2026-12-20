@@ -36,6 +36,8 @@ var (
 type ProcessSession struct {
 	mu              sync.Mutex
 	ID              string
+	Channel         string
+	ChatID          string
 	PID             int
 	Command         string
 	PTY             bool
@@ -51,6 +53,12 @@ type ProcessSession struct {
 
 	// ptyKeyMode tracks arrow key encoding mode (CSI vs SS3)
 	ptyKeyMode PtyKeyMode
+}
+
+func (s *ProcessSession) OwnedBy(channel, chatID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Channel == channel && s.ChatID == chatID
 }
 
 func (s *ProcessSession) IsDone() bool {
@@ -253,6 +261,19 @@ func (sm *SessionManager) List() []SessionInfo {
 		result = append(result, session.ToSessionInfo())
 	}
 
+	return result
+}
+
+func (sm *SessionManager) ListOwned(channel, chatID string) []SessionInfo {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+
+	result := make([]SessionInfo, 0)
+	for _, session := range sm.sessions {
+		if session.OwnedBy(channel, chatID) {
+			result = append(result, session.ToSessionInfo())
+		}
+	}
 	return result
 }
 

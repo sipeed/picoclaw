@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -14,6 +15,93 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
+
+func TestShellTool_RemoteCannotEnumerateOrControlForeignSession(t *testing.T) {
+	tool, err := NewExecTool("", false)
+	require.NoError(t, err)
+	sm := NewSessionManager()
+	t.Cleanup(sm.Stop)
+	tool.sessionManager = sm
+	sm.Add(&ProcessSession{
+		ID:           "sess-internal-1",
+		Channel:      "cli",
+		ChatID:       "direct",
+		Command:      "cat",
+		Status:       "running",
+		stdinWriter:  &bytes.Buffer{},
+		outputBuffer: &bytes.Buffer{},
+	})
+
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	listResult := tool.Execute(ctx, map[string]any{"action": "list"})
+	require.False(t, listResult.IsError, "list should return only accessible sessions: %s", listResult.ForLLM)
+	var listed ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(listResult.ForLLM), &listed))
+	require.Empty(t, listed.Sessions, "remote channel must not discover an internal session")
+
+	writeResult := tool.Execute(ctx, map[string]any{
+		"action":    "write",
+		"sessionId": "sess-internal-1",
+		"data":      "hello",
+	})
+	require.True(t, writeResult.IsError)
+	require.Contains(t, writeResult.ForLLM, "not accessible")
+}
+
+func TestShellTool_WriteAppliesCommandGuardToSessionInput(t *testing.T) {
+	tool, err := NewExecTool("", false)
+	require.NoError(t, err)
+	sm := NewSessionManager()
+	t.Cleanup(sm.Stop)
+	tool.sessionManager = sm
+	var stdin bytes.Buffer
+	sm.Add(&ProcessSession{
+		ID:           "sess-shell-1",
+		Channel:      "cli",
+		ChatID:       "direct",
+		Command:      "sh",
+		Status:       "running",
+		stdinWriter:  &stdin,
+		outputBuffer: &bytes.Buffer{},
+	})
+
+	ctx := WithToolContext(context.Background(), "cli", "direct")
+	result := tool.Execute(ctx, map[string]any{
+		"action":    "write",
+		"sessionId": "sess-shell-1",
+		"data":      "rm -rf /tmp/demo",
+	})
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "blocked")
+	require.Empty(t, stdin.String(), "blocked input must not reach the session")
+}
+
+func TestShellTool_SendKeysRequiresOwnedSession(t *testing.T) {
+	tool, err := NewExecTool("", false)
+	require.NoError(t, err)
+	sm := NewSessionManager()
+	t.Cleanup(sm.Stop)
+	tool.sessionManager = sm
+	sm.Add(&ProcessSession{
+		ID:           "sess-internal-keys",
+		Channel:      "cli",
+		ChatID:       "direct",
+		Command:      "cat",
+		Status:       "running",
+		ptyKeyMode:   PtyKeyModeCSI,
+		stdinWriter:  &bytes.Buffer{},
+		outputBuffer: &bytes.Buffer{},
+	})
+
+	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{
+		"action":    "send-keys",
+		"sessionId": "sess-internal-keys",
+		"keys":      "enter",
+	})
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "not accessible")
+}
 
 // TestShellTool_Success verifies successful command execution
 func TestShellTool_Success(t *testing.T) {
@@ -994,7 +1082,7 @@ func TestShellTool_List_Empty(t *testing.T) {
 	t.Cleanup(sm.Stop)
 	tool.sessionManager = sm
 
-	ctx := context.Background()
+	ctx := WithToolContext(context.Background(), "cli", "direct")
 	args := map[string]any{"action": "list"}
 
 	result := tool.Execute(ctx, args)
@@ -1702,7 +1790,7 @@ func TestShellTool_Background_ReadAfterExit(t *testing.T) {
 	tool, err := NewExecTool("", false)
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := WithToolContext(context.Background(), "cli", "direct")
 
 	// Start a background command that produces output and exits quickly
 	runResult := tool.Execute(ctx, map[string]any{
