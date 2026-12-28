@@ -128,6 +128,9 @@ const (
 	metadataKeyMessageKind     = "message_kind"
 	metadataKeyToolCalls       = "tool_calls"
 	metadataKeyOutboundKind    = "outbound_kind"
+	metadataKeyErrorSignal     = "error_signal"
+	metadataKeyRequestID       = "request_id"
+	providerErrorSignal        = "provider_error"
 	messageKindThought         = "thought"
 	messageKindToolFeedback    = "tool_feedback"
 	messageKindToolCalls       = "tool_calls"
@@ -280,7 +283,7 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 					continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
 					if continueErr != nil {
-						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, continueErr)
+						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, m.MessageID, continueErr)
 						return
 					}
 					if continued != "" {

@@ -16,22 +16,25 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey string, err error) bool {
+func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey, requestID string, err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	al.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, formatProcessingError(err))
+	al.publishResponse(ctx, channel, chatID, sessionKey, formatProcessingError(err), responsePublishOptions{
+		errorSignal: providerErrorSignal,
+		requestID:   requestID,
+	})
 	return true
 }
 
 func (al *AgentLoop) publishResponseOrError(
 	ctx context.Context,
-	channel, chatID, sessionKey string,
+	channel, chatID, sessionKey, requestID string,
 	response string,
 	err error,
 ) {
 	if err != nil {
-		if !al.maybePublishError(ctx, channel, chatID, sessionKey, err) {
+		if !al.maybePublishError(ctx, channel, chatID, sessionKey, requestID, err) {
 			return
 		}
 		response = ""
@@ -39,7 +42,20 @@ func (al *AgentLoop) publishResponseOrError(
 	al.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, response)
 }
 
+type responsePublishOptions struct {
+	errorSignal string
+	requestID   string
+}
+
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string) {
+	al.publishResponse(ctx, channel, chatID, sessionKey, response, responsePublishOptions{})
+}
+
+func (al *AgentLoop) publishResponse(
+	ctx context.Context,
+	channel, chatID, sessionKey, response string,
+	opts responsePublishOptions,
+) {
 	if response == "" {
 		return
 	}
@@ -82,6 +98,15 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 		msg.ContextUsage = computeContextUsage(al.agentForSession(sessionKey), sessionKey)
 	}
 	markFinalOutbound(&msg)
+	if opts.errorSignal != "" {
+		if msg.Context.Raw == nil {
+			msg.Context.Raw = make(map[string]string, 2)
+		}
+		msg.Context.Raw[metadataKeyErrorSignal] = opts.errorSignal
+		if requestID := strings.TrimSpace(opts.requestID); requestID != "" {
+			msg.Context.Raw[metadataKeyRequestID] = requestID
+		}
+	}
 	al.bus.PublishOutbound(ctx, msg)
 	logger.InfoCF("agent", "Published outbound response",
 		map[string]any{

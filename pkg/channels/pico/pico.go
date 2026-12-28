@@ -317,6 +317,22 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		}
 	}
 
+	if errorSignal := strings.TrimSpace(msg.Context.Raw["error_signal"]); errorSignal != "" {
+		requestID := strings.TrimSpace(msg.Context.Raw["request_id"])
+		if requestID != "" {
+			outMsg := newErrorWithPayload(errorSignal, "provider request failed", map[string]any{
+				"request_id": requestID,
+			})
+			if err := c.broadcastToSession(msg.ChatID, outMsg); err != nil {
+				return nil, err
+			}
+			if hasTrackedMsg {
+				c.dismissTrackedToolFeedbackMessage(ctx, msg.ChatID, trackedMsgID)
+			}
+			return nil, nil
+		}
+	}
+
 	content := msg.Content
 	if isToolFeedback {
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
