@@ -15,6 +15,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
 )
 
 // ---------------------------------------------------------------------------
@@ -459,6 +460,101 @@ func TestLegacyCompact_PostTurn_BelowThreshold(t *testing.T) {
 	newHistory := defaultAgent.Sessions.GetHistory("session-small")
 	if len(newHistory) != len(history) {
 		t.Fatalf("expected unchanged history, got %d messages (was %d)", len(newHistory), len(history))
+	}
+}
+
+func TestLegacyContextUsesSessionOwner(t *testing.T) {
+	cfg := &config.Config{Agents: config.AgentsConfig{
+		Defaults: config.AgentDefaults{
+			Workspace: t.TempDir(), ModelName: "test-model", ContextWindow: 8000,
+			SummarizeMessageThreshold: 5, SummarizeTokenPercent: 75,
+		},
+		List: []config.AgentConfig{
+			{ID: "main", Default: true},
+			{ID: "support", Workspace: t.TempDir()},
+			{ID: "sales", Workspace: t.TempDir()},
+		},
+	}}
+	newLoop := func() *AgentLoop {
+		return NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "summary"})
+	}
+	al := newLoop()
+	key := session.BuildOpaqueSessionKey("agent:support:slack:channel:c001")
+	support, _ := al.registry.GetAgent("support")
+	ensureSessionMetadata(support.Sessions, key, &session.SessionScope{
+		Version: session.ScopeVersionV1, AgentID: "support", Channel: "slack",
+	}, nil)
+	for range 3 {
+		support.Sessions.AddMessage(key, "user", "Options?")
+		support.Sessions.AddMessage(key, "assistant", "1. Inspect 2. Cancel")
+	}
+	support.Sessions.SetSummary(key, "prior summary")
+	if err := support.Sessions.Save(key); err != nil {
+		t.Fatal(err)
+	}
+	al.Close()
+
+	al = newLoop()
+	defer al.Close()
+	support, _ = al.registry.GetAgent("support")
+	for _, id := range []string{"main", "sales"} {
+		other, _ := al.registry.GetAgent(id)
+		other.Sessions.AddMessage(key, "user", id+" private")
+		other.Sessions.SetSummary(key, id+" summary")
+	}
+	ctx := context.Background()
+	cm := al.contextManager
+	t.Run("assemble after restart", func(t *testing.T) {
+		got, err := cm.Assemble(ctx, &AssembleRequest{SessionKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.History) != 6 || got.History[5].Content != "1. Inspect 2. Cancel" || got.Summary != "prior summary" {
+			t.Fatalf("missing support history or summary: %+v", got)
+		}
+	})
+	t.Run("summarize", func(t *testing.T) {
+		events, cancel := subscribeRuntimeEventsForTest(t, al, 16, runtimeevents.KindAgentSessionSummarize)
+		defer cancel()
+		if err := cm.Compact(
+			ctx,
+			&CompactRequest{SessionKey: key, Reason: ContextCompressReasonSummarize},
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitForRuntimeEvent(t, events, 5*time.Second, func(evt runtimeevents.Event) bool {
+			return evt.Kind == runtimeevents.KindAgentSessionSummarize
+		})
+		if support.Sessions.GetSummary(key) != "summary" {
+			t.Fatal("support summary not updated")
+		}
+	})
+	t.Run("compress", func(t *testing.T) {
+		before := len(support.Sessions.GetHistory(key))
+		if err := cm.Compact(
+			ctx,
+			&CompactRequest{SessionKey: key, Reason: ContextCompressReasonProactive},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if after := len(support.Sessions.GetHistory(key)); after == 0 || after >= before {
+			t.Fatalf("expected fewer support messages, got %d from %d", after, before)
+		}
+	})
+	t.Run("clear", func(t *testing.T) {
+		if err := cm.Clear(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		if len(support.Sessions.GetHistory(key)) != 0 || support.Sessions.GetSummary(key) != "" {
+			t.Fatal("support session not cleared")
+		}
+	})
+	for _, id := range []string{"main", "sales"} {
+		other, _ := al.registry.GetAgent(id)
+		history := other.Sessions.GetHistory(key)
+		if len(history) != 1 || history[0].Content != id+" private" || other.Sessions.GetSummary(key) != id+" summary" {
+			t.Errorf("%s session was modified", id)
+		}
 	}
 }
 
