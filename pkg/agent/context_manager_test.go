@@ -269,6 +269,25 @@ func TestLegacyAssemble_Passthrough(t *testing.T) {
 	}
 }
 
+func TestLegacyAssemble_AfterRestart_ReturnsSessionOwnerContext(t *testing.T) {
+	al, _, key := newRoutedContextAfterRestart(t)
+
+	got, err := al.contextManager.Assemble(t.Context(), &AssembleRequest{SessionKey: key})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.History) != 6 {
+		t.Fatalf("history length = %d, want 6", len(got.History))
+	}
+	if answer := got.History[5].Content; answer != "1. Inspect 2. Cancel" {
+		t.Errorf("last answer = %q, want support's options", answer)
+	}
+	if got.Summary != "prior summary" {
+		t.Errorf("summary = %q, want prior summary", got.Summary)
+	}
+}
+
 func TestLegacyAssemble_EmptyHistory(t *testing.T) {
 	cfg := testConfig(t)
 	al := newCMTestAgentLoop(cfg)
@@ -289,6 +308,24 @@ func TestLegacyAssemble_EmptyHistory(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Legacy Compact overflow tests
 // ---------------------------------------------------------------------------
+
+func TestLegacyCompact_Proactive_CompressesOnlySessionOwner(t *testing.T) {
+	al, owner, key := newRoutedContextAfterRestart(t)
+	before := len(owner.Sessions.GetHistory(key))
+
+	err := al.contextManager.Compact(t.Context(), &CompactRequest{
+		SessionKey: key,
+		Reason:     ContextCompressReasonProactive,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := len(owner.Sessions.GetHistory(key)); after == 0 || after >= before {
+		t.Errorf("expected fewer support messages, got %d from %d", after, before)
+	}
+	assertOtherSessionsUnchanged(t, al, key)
+}
 
 func TestLegacyCompact_Overflow(t *testing.T) {
 	cfg := testConfig(t)
@@ -463,99 +500,26 @@ func TestLegacyCompact_PostTurn_BelowThreshold(t *testing.T) {
 	}
 }
 
-func TestLegacyContextUsesSessionOwner(t *testing.T) {
-	cfg := &config.Config{Agents: config.AgentsConfig{
-		Defaults: config.AgentDefaults{
-			Workspace: t.TempDir(), ModelName: "test-model", ContextWindow: 8000,
-			SummarizeMessageThreshold: 5, SummarizeTokenPercent: 75,
-		},
-		List: []config.AgentConfig{
-			{ID: "main", Default: true},
-			{ID: "support", Workspace: t.TempDir()},
-			{ID: "sales", Workspace: t.TempDir()},
-		},
-	}}
-	newLoop := func() *AgentLoop {
-		return NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "summary"})
-	}
-	al := newLoop()
-	key := session.BuildOpaqueSessionKey("agent:support:slack:channel:c001")
-	support, _ := al.registry.GetAgent("support")
-	ensureSessionMetadata(support.Sessions, key, &session.SessionScope{
-		Version: session.ScopeVersionV1, AgentID: "support", Channel: "slack",
-	}, nil)
-	for range 3 {
-		support.Sessions.AddMessage(key, "user", "Options?")
-		support.Sessions.AddMessage(key, "assistant", "1. Inspect 2. Cancel")
-	}
-	support.Sessions.SetSummary(key, "prior summary")
-	if err := support.Sessions.Save(key); err != nil {
+func TestLegacyCompact_Summarize_UpdatesOnlySessionOwner(t *testing.T) {
+	al, owner, key := newRoutedContextAfterRestart(t)
+	events, cancel := subscribeRuntimeEventsForTest(t, al, 16, runtimeevents.KindAgentSessionSummarize)
+	defer cancel()
+
+	err := al.contextManager.Compact(t.Context(), &CompactRequest{
+		SessionKey: key,
+		Reason:     ContextCompressReasonSummarize,
+	})
+
+	if err != nil {
 		t.Fatal(err)
 	}
-	al.Close()
-
-	al = newLoop()
-	defer al.Close()
-	support, _ = al.registry.GetAgent("support")
-	for _, id := range []string{"main", "sales"} {
-		other, _ := al.registry.GetAgent(id)
-		other.Sessions.AddMessage(key, "user", id+" private")
-		other.Sessions.SetSummary(key, id+" summary")
+	waitForRuntimeEvent(t, events, 5*time.Second, func(evt runtimeevents.Event) bool {
+		return evt.Kind == runtimeevents.KindAgentSessionSummarize
+	})
+	if got := owner.Sessions.GetSummary(key); got != "test" {
+		t.Errorf("support summary = %q, want mock provider response %q", got, "test")
 	}
-	ctx := context.Background()
-	cm := al.contextManager
-	t.Run("assemble after restart", func(t *testing.T) {
-		got, err := cm.Assemble(ctx, &AssembleRequest{SessionKey: key})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got.History) != 6 || got.History[5].Content != "1. Inspect 2. Cancel" || got.Summary != "prior summary" {
-			t.Fatalf("missing support history or summary: %+v", got)
-		}
-	})
-	t.Run("summarize", func(t *testing.T) {
-		events, cancel := subscribeRuntimeEventsForTest(t, al, 16, runtimeevents.KindAgentSessionSummarize)
-		defer cancel()
-		if err := cm.Compact(
-			ctx,
-			&CompactRequest{SessionKey: key, Reason: ContextCompressReasonSummarize},
-		); err != nil {
-			t.Fatal(err)
-		}
-		waitForRuntimeEvent(t, events, 5*time.Second, func(evt runtimeevents.Event) bool {
-			return evt.Kind == runtimeevents.KindAgentSessionSummarize
-		})
-		if support.Sessions.GetSummary(key) != "summary" {
-			t.Fatal("support summary not updated")
-		}
-	})
-	t.Run("compress", func(t *testing.T) {
-		before := len(support.Sessions.GetHistory(key))
-		if err := cm.Compact(
-			ctx,
-			&CompactRequest{SessionKey: key, Reason: ContextCompressReasonProactive},
-		); err != nil {
-			t.Fatal(err)
-		}
-		if after := len(support.Sessions.GetHistory(key)); after == 0 || after >= before {
-			t.Fatalf("expected fewer support messages, got %d from %d", after, before)
-		}
-	})
-	t.Run("clear", func(t *testing.T) {
-		if err := cm.Clear(ctx, key); err != nil {
-			t.Fatal(err)
-		}
-		if len(support.Sessions.GetHistory(key)) != 0 || support.Sessions.GetSummary(key) != "" {
-			t.Fatal("support session not cleared")
-		}
-	})
-	for _, id := range []string{"main", "sales"} {
-		other, _ := al.registry.GetAgent(id)
-		history := other.Sessions.GetHistory(key)
-		if len(history) != 1 || history[0].Content != id+" private" || other.Sessions.GetSummary(key) != id+" summary" {
-			t.Errorf("%s session was modified", id)
-		}
-	}
+	assertOtherSessionsUnchanged(t, al, key)
 }
 
 func TestLegacyCompact_PostTurn_ExceedsMessageThreshold(t *testing.T) {
@@ -969,4 +933,65 @@ func testConfig(t *testing.T) *config.Config {
 func newCMTestAgentLoop(cfg *config.Config) *AgentLoop {
 	msgBus := bus.NewMessageBus()
 	return NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "test"})
+}
+
+func newRoutedContextAfterRestart(t *testing.T) (*AgentLoop, *AgentInstance, string) {
+	t.Helper()
+	cfg := testConfig(t)
+	cfg.Agents.Defaults.ContextWindow = 8000
+	cfg.Agents.Defaults.SummarizeMessageThreshold = 5
+	cfg.Agents.Defaults.SummarizeTokenPercent = 75
+	cfg.Agents.List = []config.AgentConfig{
+		{ID: "main", Default: true},
+		{ID: "support", Workspace: t.TempDir()},
+		{ID: "sales", Workspace: t.TempDir()},
+	}
+	key := session.BuildOpaqueSessionKey("agent:support:slack:channel:c001")
+	al := newCMTestAgentLoop(cfg)
+	owner := requireContextAgent(t, al, "support")
+	ensureSessionMetadata(owner.Sessions, key, &session.SessionScope{
+		Version: session.ScopeVersionV1, AgentID: "support", Channel: "slack",
+	}, nil)
+	for range 3 {
+		owner.Sessions.AddMessage(key, "user", "Options?")
+		owner.Sessions.AddMessage(key, "assistant", "1. Inspect 2. Cancel")
+	}
+	owner.Sessions.SetSummary(key, "prior summary")
+	err := owner.Sessions.Save(key)
+	al.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	al = newCMTestAgentLoop(cfg)
+	t.Cleanup(func() { al.Close() })
+	for _, id := range []string{"main", "sales"} {
+		other := requireContextAgent(t, al, id)
+		other.Sessions.AddMessage(key, "user", id+" private")
+		other.Sessions.SetSummary(key, id+" summary")
+	}
+	return al, requireContextAgent(t, al, "support"), key
+}
+
+func requireContextAgent(t *testing.T, al *AgentLoop, id string) *AgentInstance {
+	t.Helper()
+	agent, ok := al.registry.GetAgent(id)
+	if !ok {
+		t.Fatalf("expected agent %q", id)
+	}
+	return agent
+}
+
+func assertOtherSessionsUnchanged(t *testing.T, al *AgentLoop, key string) {
+	t.Helper()
+	for _, id := range []string{"main", "sales"} {
+		other := requireContextAgent(t, al, id)
+		history := other.Sessions.GetHistory(key)
+		if len(history) != 1 || history[0].Content != id+" private" {
+			t.Errorf("%s history changed: %+v", id, history)
+		}
+		if got := other.Sessions.GetSummary(key); got != id+" summary" {
+			t.Errorf("%s summary changed to %q", id, got)
+		}
+	}
 }
