@@ -2,6 +2,7 @@ package pico
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1038,4 +1039,132 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}
 	defer resp.Body.Close()
 	return clientConn, received, cleanup
+}
+
+func TestSend_ErrorSignalEmitsCorrelatedErrorFrame(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Error processing message: provider secret 429 body",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"error_signal": "provider_error",
+				"request_id":   "req-123",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(error) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeError {
+			t.Fatalf("message type = %q, want %q", msg.Type, TypeError)
+		}
+		if msg.SessionID != "sess-1" {
+			t.Fatalf("session_id = %q, want sess-1", msg.SessionID)
+		}
+		payload := msg.Payload
+		if got := payload["code"]; got != "provider_error" {
+			t.Fatalf("code = %#v, want provider_error", got)
+		}
+		if got := payload["request_id"]; got != "req-123" {
+			t.Fatalf("request_id = %#v, want req-123", got)
+		}
+		if got := payload["message"]; got != "provider request failed" {
+			t.Fatalf("message = %#v, want provider request failed", got)
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), "provider secret") || strings.Contains(string(encoded), "429") {
+			t.Fatalf("error frame leaked provider details: %s", encoded)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected correlated error frame")
+	}
+}
+
+func TestSend_ErrorSignalWithoutRequestIDKeepsTextMessage(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Error processing message: provider secret 429 body",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw:     map[string]string{"error_signal": "provider_error"},
+		},
+	}); err != nil {
+		t.Fatalf("Send(error without request id) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("message type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected fallback text message")
+	}
+}
+
+func TestSend_OrdinaryErrorLikeAnswerStaysMessageCreate(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	const text = "Error processing message: LLM call failed after retries: Status: 429"
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: text,
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+		},
+	}); err != nil {
+		t.Fatalf("Send(ordinary answer) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("message type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyContent]; got != text {
+			t.Fatalf("content = %#v, want %q", got, text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected ordinary message")
+	}
 }
