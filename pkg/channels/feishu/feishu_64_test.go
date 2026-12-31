@@ -5,8 +5,13 @@ package feishu
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -108,6 +113,74 @@ func TestExtractContent(t *testing.T) {
 				t.Errorf("extractContent(%q, %q) = %q, want %q", tt.messageType, tt.rawContent, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDownloadInboundMediaPostFiles(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	mux := http.NewServeMux()
+	mux.HandleFunc(
+		"POST /open-apis/auth/v3/tenant_access_token/internal",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"test-token","expire":7200}`)
+		},
+	)
+	const resource = "GET /open-apis/im/v1/messages/om_test/resources/{key}"
+	mux.HandleFunc(resource, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("type"); got != "file" {
+			t.Errorf("resource type = %q, want file", got)
+		}
+		key := r.PathValue("key")
+		switch key {
+		case "file_test":
+			w.Header().Set("Content-Disposition", `attachment; filename="sample.xlsx"`)
+		case "file_no_header":
+			// 缺少下载响应头时，仍需保留消息中提供的文件扩展名。
+		default:
+			t.Errorf("unexpected file key: %q", key)
+		}
+		_, _ = io.WriteString(w, "data for "+key)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := lark.NewClient(
+		"test-app",
+		"test-secret",
+		lark.WithOpenBaseUrl(server.URL),
+		lark.WithTokenCache(newTokenCache()),
+	)
+	ch := &FeishuChannel{client: client}
+	store := media.NewFileMediaStore()
+	const post = `{
+		"title":"","content":[[{"tag":"text","text":"Check this workbook"}]],
+		"files":[
+			{"file_key":"folder_test","is_folder":true},
+			{"file_key":"","file_name":"empty.xlsx"},
+			{"file_key":"file_test","file_name":"sample.xlsx","is_folder":false},
+			{"file_key":"file_no_header","file_name":"second.xlsx"}
+		]
+	}`
+	refs := ch.downloadInboundMedia(t.Context(), "chat", "om_test", larkim.MsgTypePost, post, store)
+	want := []struct{ name, data string }{
+		{"sample.xlsx", "data for file_test"},
+		{"file_no_header.xlsx", "data for file_no_header"},
+	}
+	if len(refs) != len(want) {
+		t.Fatalf("got %d media refs, want %d", len(refs), len(want))
+	}
+	for i, ref := range refs {
+		path, meta, err := store.ResolveWithMeta(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.Filename != want[i].name || string(data) != want[i].data {
+			t.Errorf("attachment %d: name=%q data=%q, want %+v", i, meta.Filename, data, want[i])
+		}
 	}
 }
 
