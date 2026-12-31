@@ -832,6 +832,28 @@ func (c *FeishuChannel) downloadInboundMedia(
 			}
 		}
 
+		// 飞书将随文字发送的附件放在顶层 files 中，正文里的图片标签不包含这些文件。
+		var post struct {
+			Files []struct {
+				FileKey  string `json:"file_key"`
+				FileName string `json:"file_name"`
+				IsFolder bool   `json:"is_folder"`
+			} `json:"files"`
+		}
+		if err := json.Unmarshal([]byte(rawContent), &post); err != nil {
+			logger.WarnCF("feishu", "Failed to parse post attachments", map[string]any{"error": err.Error()})
+			return refs
+		}
+		for _, file := range post.Files {
+			if file.IsFolder || file.FileKey == "" {
+				continue
+			}
+			ref := c.downloadResource(ctx, messageID, file.FileKey, "file", filepath.Ext(file.FileName), store, scope)
+			if ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+
 	case larkim.MsgTypeInteractive:
 		// Extract and download images embedded in interactive cards
 		feishuKeys, _ := extractCardImageKeys(rawContent)
