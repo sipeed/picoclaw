@@ -20,7 +20,7 @@ jobs:
         run: go generate ./...
 
       - name: Golangci Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.10.1
           args: --build-tags=goolm,stdjson
