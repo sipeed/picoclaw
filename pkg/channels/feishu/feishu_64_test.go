@@ -119,10 +119,13 @@ func TestExtractContent(t *testing.T) {
 func TestDownloadInboundMediaPostFiles(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"test-token","expire":7200}`)
-	})
+	mux.HandleFunc(
+		"POST /open-apis/auth/v3/tenant_access_token/internal",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"test-token","expire":7200}`)
+		},
+	)
 	const resource = "GET /open-apis/im/v1/messages/om_test/resources/{key}"
 	mux.HandleFunc(resource, func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("type"); got != "file" {
