@@ -147,7 +147,7 @@ picoclaw onboard
 }
 ```
 
-> **New**: The `model_list` configuration format allows zero-code provider addition. See [Model Configuration](#model-configuration-model_list) for details.
+> **New**: The `model_list` configuration format allows zero-code provider addition. See [Model Configuration](providers.md#model-configuration-model_list) for details.
 > `request_timeout` is optional and uses seconds. If omitted or set to `<= 0`, PicoClaw uses the default timeout (120s).
 
 **3. Get API Keys**
